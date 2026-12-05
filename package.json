@@ -3,7 +3,14 @@
   "version": "1.0.0",
   "description": "蘇維埃社會主義共和國聯盟官方網站(Discord 模擬國家)",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=18" },
-  "dependencies": { "express": "^4.19.2" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^4.19.2"
+  }
 }

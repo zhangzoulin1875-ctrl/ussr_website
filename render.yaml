@@ -12,3 +12,13 @@ services:
         value: 20
       - key: DISCORD_INVITE
         value: https://discord.gg/your-invite-code
+      - key: BASE_URL
+        sync: false
+      - key: DISCORD_CLIENT_SECRET
+        sync: false
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_DISCORD_IDS
+        value: "1356068158435234022"

@@ -1,0 +1,133 @@
+// Discord OAuth2 綁定 + 簽名 session + 簡易 JSON 儲存
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1578917087198580798';
+const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
+const BASE_URL = (process.env.BASE_URL || '').replace(/\/$/, '');
+const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
+const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || '';
+// 預設管理員:伺服器擁有者。可用逗號分隔加入更多 Discord 使用者 ID
+const ADMINS = new Set(
+  (process.env.ADMIN_DISCORD_IDS || '1356068158435234022').split(',').map((s) => s.trim()).filter(Boolean)
+);
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update('dev-' + CLIENT_SECRET).digest('hex');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'storage');
+const DB_FILE = path.join(DATA_DIR, 'users.json');
+const API = 'https://discord.com/api/v10';
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const readDb = () => { try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { return { users: {} }; } };
+const writeDb = (db) => { const t = DB_FILE + '.tmp'; fs.writeFileSync(t, JSON.stringify(db, null, 2)); fs.renameSync(t, DB_FILE); };
+
+const b64 = (b) => Buffer.from(b).toString('base64url');
+function sign(payload) {
+  const body = b64(JSON.stringify(payload));
+  const mac = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  return `${body}.${mac}`;
+}
+function verify(token) {
+  if (!token || !token.includes('.')) return null;
+  const [body, mac] = token.split('.');
+  const good = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
+  const a = Buffer.from(mac), b = Buffer.from(good);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString());
+    if (p.exp && p.exp < Date.now()) return null;
+    return p;
+  } catch { return null; }
+}
+
+function redirectUri(req) {
+  const base = BASE_URL || `${req.protocol}://${req.get('host')}`;
+  return `${base}/auth/discord/callback`;
+}
+const isProd = () => process.env.NODE_ENV === 'production' || !!process.env.RENDER;
+const cookieOpts = (maxAge) => ({ httpOnly: true, sameSite: 'lax', secure: isProd(), maxAge, path: '/' });
+
+function currentUser(req) {
+  const s = verify(req.cookies && req.cookies.sid);
+  if (!s) return null;
+  const u = readDb().users[s.id];
+  if (!u) return null;
+  return { ...u, isAdmin: ADMINS.has(u.id) };
+}
+
+function attachUser(req, _res, next) { req.user = currentUser(req); next(); }
+function requireAdmin(req, res, next) {
+  if (!req.user) return res.redirect('/auth/discord?next=' + encodeURIComponent(req.originalUrl));
+  if (!req.user.isAdmin) return res.status(403).send('forbidden');
+  next();
+}
+
+async function discordJson(url, opts) {
+  const r = await fetch(url, opts);
+  const t = await r.text();
+  let j; try { j = JSON.parse(t); } catch { j = { raw: t }; }
+  if (!r.ok) throw new Error(`Discord ${r.status}: ${t.slice(0, 200)}`);
+  return j;
+}
+
+function mount(app) {
+  app.get('/auth/discord', (req, res) => {
+    if (!CLIENT_SECRET) return res.status(500).send('尚未設定 DISCORD_CLIENT_SECRET');
+    const state = crypto.randomBytes(16).toString('hex');
+    const next = typeof req.query.next === 'string' && req.query.next.startsWith('/') && !req.query.next.startsWith('//') ? req.query.next : '/account';
+    res.cookie('oauth_state', sign({ state, next, exp: Date.now() + 10 * 60 * 1000 }), cookieOpts(10 * 60 * 1000));
+    const q = new URLSearchParams({ client_id: CLIENT_ID, response_type: 'code', scope: 'identify', redirect_uri: redirectUri(req), state, prompt: 'none' });
+    res.redirect(`https://discord.com/oauth2/authorize?${q}`);
+  });
+
+  app.get('/auth/discord/callback', async (req, res) => {
+    try {
+      const saved = verify(req.cookies && req.cookies.oauth_state);
+      res.clearCookie('oauth_state', { path: '/' });
+      if (req.query.error) return res.redirect('/?login=denied');
+      if (!saved || !req.query.state || saved.state !== req.query.state || !req.query.code) return res.status(400).send('登入驗證失敗(state 不符),請重新嘗試。');
+      const tok = await discordJson(`${API}/oauth2/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64') },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: redirectUri(req) }),
+      });
+      const me = await discordJson(`${API}/users/@me`, { headers: { Authorization: `${tok.token_type} ${tok.access_token}` } });
+      // 以 Bot 檢查是否為伺服器成員(Bot 可讀單一成員,不需 Members Intent)
+      let member = null;
+      if (BOT_TOKEN) {
+        try { member = await discordJson(`${API}/guilds/${GUILD_ID}/members/${me.id}`, { headers: { Authorization: `Bot ${BOT_TOKEN}` } }); } catch { member = null; }
+      }
+      const db = readDb();
+      const prev = db.users[me.id] || {};
+      db.users[me.id] = {
+        id: me.id,
+        username: me.username,
+        globalName: me.global_name || null,
+        avatar: me.avatar || null,
+        inGuild: !!member,
+        nick: member ? member.nick || null : null,
+        roles: member ? member.roles : [],
+        boundAt: prev.boundAt || new Date().toISOString(),
+        lastLogin: new Date().toISOString(),
+      };
+      writeDb(db);
+      res.cookie('sid', sign({ id: me.id, exp: Date.now() + 7 * 864e5 }), cookieOpts(7 * 864e5));
+      res.redirect(saved.next || '/account');
+    } catch (e) {
+      console.error('oauth callback error:', e.message);
+      res.status(500).send('Discord 登入失敗,請稍後再試。');
+    }
+  });
+
+  app.post('/auth/logout', (req, res) => { res.clearCookie('sid', { path: '/' }); res.redirect('/'); });
+
+  app.post('/auth/unbind', (req, res) => {
+    if (!req.user) return res.redirect('/');
+    const db = readDb(); delete db.users[req.user.id]; writeDb(db);
+    res.clearCookie('sid', { path: '/' }); res.redirect('/?unbound=1');
+  });
+}
+
+const avatarUrl = (u) => u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=128` : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`;
+
+module.exports = { mount, attachUser, requireAdmin, readDb, avatarUrl, ADMINS, GUILD_ID };

@@ -8,12 +8,20 @@ npm install
 npm start
 ```
 
-## Render 部署
-- Type: **Web Service**,Runtime: Node
-- Build Command: `npm install`
-- Start Command: `npm start`
-- 環境變數 `DISCORD_INVITE`:你的 Discord 邀請連結
+## 環境變數(Render > Environment)
+| 名稱 | 說明 |
+|---|---|
+| `DISCORD_INVITE` | Discord 邀請連結 |
+| `DISCORD_CLIENT_SECRET` | OAuth2 Client Secret(必填,登入用) |
+| `DISCORD_BOT_TOKEN` | Bot Token(用來判斷是否在伺服器內) |
+| `BASE_URL` | 網站完整網址,例如 `https://xxx.onrender.com`(OAuth 回呼用) |
+| `SESSION_SECRET` | 任意長隨機字串(必填,簽署登入 cookie) |
+| `ADMIN_DISCORD_IDS` | 管理員 Discord ID,逗號分隔(預設為伺服器擁有者) |
+| `DATA_DIR` | 綁定資料存放目錄(Render 請掛載 Disk,否則重啟會清空) |
 
-## 修改內容
-所有文字內容都在 `data/*.json`(簡介、政府、憲法、歷史、新聞),改完推送即自動部署。
-地圖圖片放 `public/img/map.png` 即會顯示。
+Discord Developer Portal > OAuth2 > Redirects 需加入 `BASE_URL/auth/discord/callback`。
+
+## 功能
+- `/auth/discord` Discord OAuth2 登入與綁定
+- `/account` 我的帳號(登出、解除綁定)
+- `/admin` 管理後台(僅管理員)

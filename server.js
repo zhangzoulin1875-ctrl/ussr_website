@@ -1,6 +1,8 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const cookieParser = require('cookie-parser');
+const auth = require('./auth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -18,7 +20,12 @@ const NAV = [
   ['/join', '加入我們'],
 ];
 
+let CUR = null;
 function layout(site, active, title, body) {
+  const u = CUR;
+  const userBox = u
+    ? `<div class="userbox"><img src="${esc(auth.avatarUrl(u))}" alt=""><a href="/account">${esc(u.globalName || u.username)}</a>${u.isAdmin ? '<a class="admin-link" href="/admin">後台</a>' : ''}</div>`
+    : `<a class="login-btn" href="/auth/discord">Discord 登入</a>`;
   const nav = NAV.map(([href, label]) =>
     `<a href="${href}" class="${href === active ? 'active' : ''}">${label}</a>`).join('');
   return `<!DOCTYPE html>
@@ -35,7 +42,7 @@ function layout(site, active, title, body) {
 <header class="topbar">
   <a class="brand" href="/"><span class="star">☭</span><span><strong>${esc(site.abbr)}</strong><small>${esc(site.name)}</small></span></a>
   <button class="menu-btn" aria-label="選單" onclick="document.body.classList.toggle('nav-open')">☰</button>
-  <nav>${nav}</nav>
+  <nav>${nav}${userBox}</nav>
 </header>
 <main>${body}</main>
 <footer>
@@ -52,7 +59,13 @@ function layout(site, active, title, body) {
 const pageHead = (t, sub) => `<section class="page-head"><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</section>`;
 
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(cookieParser());
+app.use(auth.attachUser);
+app.use((req, _res, next) => { CUR = req.user; next(); });
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
+
+auth.mount(app);
 
 app.get('/healthz', (_req, res) => res.send('ok'));
 
@@ -159,6 +172,53 @@ app.get('/join', (_req, res) => {
   <p class="center"><a class="btn btn-gold big" href="${esc(DISCORD_INVITE)}" target="_blank" rel="noopener">☭ 立即加入 Discord</a></p>
 </section>`;
   res.send(layout(site, '/join', '加入我們', body));
+});
+
+
+app.get('/account', (req, res) => {
+  const site = load('site.json');
+  if (!req.user) return res.redirect('/auth/discord?next=/account');
+  const u = req.user;
+  const body = `${pageHead('我的帳號', '已綁定的 Discord 帳號')}
+<section class="container narrow">
+  <div class="profile">
+    <img src="${esc(auth.avatarUrl(u))}" alt="">
+    <div>
+      <h2>${esc(u.globalName || u.username)}</h2>
+      <p>@${esc(u.username)} · ID ${esc(u.id)}</p>
+      <p>${u.inGuild ? '<span class="tag ok">已在聯盟伺服器</span>' : '<span class="tag warn">尚未加入聯盟伺服器</span>'}${u.isAdmin ? ' <span class="tag">管理員</span>' : ''}</p>
+      ${u.nick ? `<p>伺服器暱稱:${esc(u.nick)}</p>` : ''}
+      <p class="small-note">綁定時間:${esc(u.boundAt)}</p>
+    </div>
+  </div>
+  <div class="actions">
+    ${u.isAdmin ? '<a class="btn btn-red" href="/admin">進入管理後台</a>' : ''}
+    <form method="post" action="/auth/logout"><button class="btn btn-outline-dark">登出</button></form>
+    <form method="post" action="/auth/unbind" onsubmit="return confirm('確定要解除綁定並刪除資料嗎?')"><button class="btn btn-outline-dark">解除綁定</button></form>
+  </div>
+</section>`;
+  res.send(layout(site, '/account', '我的帳號', body));
+});
+
+app.get('/admin', auth.requireAdmin, (req, res) => {
+  const site = load('site.json');
+  const db = auth.readDb();
+  const users = Object.values(db.users).sort((a, b) => b.lastLogin.localeCompare(a.lastLogin));
+  const body = `${pageHead('管理後台', '僅限管理員')}
+<section class="container">
+  <div class="facts">
+    <div><span>已綁定帳號</span><b>${users.length}</b></div>
+    <div><span>其中在伺服器內</span><b>${users.filter((x) => x.inGuild).length}</b></div>
+    <div><span>管理員數</span><b>${auth.ADMINS.size}</b></div>
+  </div>
+  <h2 class="section-title">管理員(Discord ID)</h2>
+  <ul class="republics">${[...auth.ADMINS].map((id) => `<li>${esc(id)}${db.users[id] ? ' · ' + esc(db.users[id].globalName || db.users[id].username) : ' · (尚未登入)'}</li>`).join('')}</ul>
+  <p class="small-note">管理員由環境變數 ADMIN_DISCORD_IDS(逗號分隔)設定。</p>
+  <h2 class="section-title">已綁定用戶</h2>
+  <table class="laws"><thead><tr><th></th><th>名稱</th><th>Discord ID</th><th>伺服器</th><th>綁定時間</th><th>最近登入</th></tr></thead>
+  <tbody>${users.map((x) => `<tr><td><img class="mini" src="${esc(auth.avatarUrl(x))}" alt=""></td><td>${esc(x.globalName || x.username)}<br><small>@${esc(x.username)}</small></td><td>${esc(x.id)}</td><td>${x.inGuild ? '✔' : '✘'}</td><td>${esc(x.boundAt.slice(0, 10))}</td><td>${esc(x.lastLogin.slice(0, 16).replace('T', ' '))}</td></tr>`).join('') || '<tr><td colspan="6">尚無資料</td></tr>'}</tbody></table>
+</section>`;
+  res.send(layout(site, '/admin', '管理後台', body));
 });
 
 app.use((_req, res) => {
