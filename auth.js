@@ -18,6 +18,8 @@ const DB_FILE = path.join(DATA_DIR, 'users.json');
 const API = 'https://discord.com/api/v10';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!CLIENT_SECRET) console.warn('[auth] DISCORD_CLIENT_SECRET 未設定');
+if (!process.env.BASE_URL) console.warn('[auth] BASE_URL 未設定,將由請求推測回呼網址');
 const readDb = () => { try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { return { users: {} }; } };
 const writeDb = (db) => { const t = DB_FILE + '.tmp'; fs.writeFileSync(t, JSON.stringify(db, null, 2)); fs.renameSync(t, DB_FILE); };
 
@@ -66,7 +68,7 @@ async function discordJson(url, opts) {
   const r = await fetch(url, opts);
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = { raw: t }; }
-  if (!r.ok) throw new Error(`Discord ${r.status}: ${t.slice(0, 200)}`);
+  if (!r.ok) { const e = new Error(`Discord ${r.status}: ${t.slice(0, 200)}`); e.status = r.status; e.code = (j && (j.error || j.code)) || 'unknown'; throw e; }
   return j;
 }
 
@@ -115,7 +117,12 @@ function mount(app) {
       res.redirect(saved.next || '/account');
     } catch (e) {
       console.error('oauth callback error:', e.message);
-      res.status(500).send('Discord 登入失敗,請稍後再試。');
+      const hint = {
+        invalid_client: '網站設定的 DISCORD_CLIENT_SECRET 不正確或已被重置,請管理員到 Render 更新。',
+        invalid_grant: '授權碼無效或已過期,或 Redirect URI 與 Discord 後台不一致,請重新登入。',
+        invalid_request: '請求格式錯誤,請檢查 BASE_URL 與 Discord 後台 Redirects 是否一致。',
+      }[e.code] || '請稍後再試。';
+      res.status(500).send(`<meta charset="utf-8"><body style="font-family:sans-serif;max-width:560px;margin:60px auto;padding:0 16px"><h2>Discord 登入失敗</h2><p>${hint}</p><p style="color:#888">錯誤代碼:${String(e.code).replace(/[<>&]/g,'')}</p><p><a href="/">返回首頁</a></p></body>`);
     }
   });
 
