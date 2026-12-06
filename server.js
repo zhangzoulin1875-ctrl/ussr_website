@@ -19,6 +19,7 @@ const NAV = [
   ['/constitution', '憲法法律'],
   ['/news', '新聞公告'],
   ['/history', '歷史地圖'],
+  ['/passport', '辦理護照'],
   ['/join', '加入我們'],
 ];
 
@@ -166,6 +167,8 @@ app.get('/history', (_req, res) => {
 </section>`;
   res.send(layout(site, '/history', '歷史與地圖', body));
 });
+
+require('./passport-routes').mount(app, { layout, pageHead, load, esc });
 
 app.get('/join', (_req, res) => {
   const site = load('site.json');

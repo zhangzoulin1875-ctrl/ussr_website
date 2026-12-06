@@ -36,3 +36,10 @@ Discord Developer Portal > OAuth2 > Redirects 需加入 `BASE_URL/auth/discord/c
 - 入口 `/admin`,密碼為環境變數 `SESSION_SECRET`(與 Discord 登入無關)。
 - 可編輯 `data/*.json` 全部內容,存檔即時生效。
 - 舊的 Discord 綁定名單在 `/admin/discord`。
+
+## 護照自動辦理(/passport)
+- 用戶上傳大頭貼並填寫資料,伺服器即時產出 5 張 PNG:封面、資料頁、戶籍頁、婚姻兵役頁、備註頁,可逐張下載或打包 ZIP。
+- 版式參考蘇聯 1974 年式國內護照(深酒紅封面、米色內頁)。國徽為維基共享資源公有領域檔案(Coat of arms of the Soviet Union 1956–1991)。
+- 使用 `@napi-rs/canvas` 產圖,字體 Noto Serif/Sans TC(SIL OFL 授權)放在 `fonts/`。
+- 不保存照片與成品:成品只放記憶體 10 分鐘供下載。限制:照片 5 MB 內、僅 JPG/PNG/WebP(以檔頭驗證)、每 IP 每分鐘 6 次。
+- 護照編號與簽發日期由系統產生。內容為角色扮演用虛構證件。
