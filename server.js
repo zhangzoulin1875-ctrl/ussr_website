@@ -185,10 +185,11 @@ app.get('/join', (_req, res) => {
 });
 
 
-app.get('/account', (req, res) => {
+app.get('/account', async (req, res) => {
   const site = load('site.json');
   if (!req.user) return res.redirect('/auth/discord?next=/account');
   const u = req.user;
+  const isAdmin = u.inGuild ? (await auth.checkGuildAdmin(u.id)).ok : false;
   const body = `${pageHead('我的帳號', '已綁定的 Discord 帳號')}
 <section class="container narrow">
   <div class="profile">
@@ -196,7 +197,7 @@ app.get('/account', (req, res) => {
     <div>
       <h2>${esc(u.globalName || u.username)}</h2>
       <p>@${esc(u.username)} · ID ${esc(u.id)}</p>
-      <p>${u.inGuild ? '<span class="tag ok">已在聯盟伺服器</span>' : '<span class="tag warn">尚未加入聯盟伺服器</span>'}${u.isAdmin ? ' <span class="tag">管理員</span>' : ''}</p>
+      <p>${u.inGuild ? '<span class="tag ok">已在聯盟伺服器</span>' : '<span class="tag warn">尚未加入聯盟伺服器</span>'}${isAdmin ? ' <span class="tag">管理員</span> <a href="/admin">進入後台</a>' : ''}</p>
       ${u.nick ? `<p>伺服器暱稱:${esc(u.nick)}</p>` : ''}
       <p class="small-note">綁定時間:${esc(u.boundAt)}</p>
     </div>
@@ -210,19 +211,21 @@ app.get('/account', (req, res) => {
   res.send(layout(site, '/account', '我的帳號', body));
 });
 
-app.get('/admin/discord', auth.requireAdmin, (req, res) => {
+app.get('/admin/discord', auth.requireAdmin, async (req, res) => {
   const site = load('site.json');
   const users = db.allUsers().sort((a, b) => b.lastLogin.localeCompare(a.lastLogin));
+  const adminIds = new Set();
+  for (const x of users.filter((x) => x.inGuild)) if ((await auth.checkGuildAdmin(x.id)).ok) adminIds.add(x.id);
   const body = `${pageHead('管理後台', '僅限管理員')}
 <section class="container">
   <div class="facts">
     <div><span>已綁定帳號</span><b>${users.length}</b></div>
     <div><span>其中在伺服器內</span><b>${users.filter((x) => x.inGuild).length}</b></div>
-    <div><span>管理員數</span><b>${auth.ADMINS.size}</b></div>
+    <div><span>管理員數</span><b>${adminIds.size}</b></div>
   </div>
-  <h2 class="section-title">管理員(Discord ID)</h2>
-  <ul class="republics">${[...auth.ADMINS].map((id) => `<li>${esc(id)}${db.getUser(id) ? ' · ' + esc(db.getUser(id).globalName || db.getUser(id).username) : ' · (尚未登入)'}</li>`).join('')}</ul>
-  <p class="small-note">管理員由環境變數 ADMIN_DISCORD_IDS(逗號分隔)設定。</p>
+  <h2 class="section-title">已登入過的管理員</h2>
+  <ul class="republics">${[...adminIds].map((id) => { const x = db.getUser(id); return `<li>${esc(id)} · ${esc(x.globalName || x.username)}</li>`; }).join('') || '<li>(尚無)</li>'}</ul>
+  <p class="small-note">管理員不再由環境變數指定:凡在聯盟伺服器擁有「管理員」權限(或為擁有者)者,登入後即可進後台,權限每次即時向 Discord 確認。</p>
   <h2 class="section-title">已綁定用戶</h2>
   <table class="laws"><thead><tr><th></th><th>名稱</th><th>Discord ID</th><th>伺服器</th><th>綁定時間</th><th>最近登入</th></tr></thead>
   <tbody>${users.map((x) => `<tr><td><img class="mini" src="${esc(auth.avatarUrl(x))}" alt=""></td><td>${esc(x.globalName || x.username)}<br><small>@${esc(x.username)}</small></td><td>${esc(x.id)}</td><td>${x.inGuild ? '✔' : '✘'}</td><td>${esc(x.boundAt.slice(0, 10))}</td><td>${esc(x.lastLogin.slice(0, 16).replace('T', ' '))}</td></tr>`).join('') || '<tr><td colspan="6">尚無資料</td></tr>'}</tbody></table>

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: ussr-website
+    name: cccp-website
     runtime: node
     plan: free
     buildCommand: npm install
@@ -20,7 +20,9 @@ services:
         sync: false
       - key: SESSION_SECRET
         generateValue: true
-      - key: ADMIN_DISCORD_IDS
-        value: "1356068158435234022"
+      - key: DISCORD_GUILD_ID
+        value: "1352920289172000808"
+      - key: ADMIN_PASSWORD_LOGIN
+        value: "0" # 設為 1 才啟用 SESSION_SECRET 密碼備援登入(Discord 無法使用時救急)
       - key: DATABASE_URL
         sync: false

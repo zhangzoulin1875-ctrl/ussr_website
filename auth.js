@@ -9,10 +9,6 @@ const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
 const BASE_URL = (process.env.BASE_URL || '').replace(/\/$/, '');
 const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
 const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || '';
-// 預設管理員:伺服器擁有者。可用逗號分隔加入更多 Discord 使用者 ID
-const ADMINS = new Set(
-  (process.env.ADMIN_DISCORD_IDS || '1356068158435234022').split(',').map((s) => s.trim()).filter(Boolean)
-);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update('dev-' + CLIENT_SECRET).digest('hex');
 const API = 'https://discord.com/api/v10';
 
@@ -50,19 +46,67 @@ function currentUser(req) {
   if (!s) return null;
   const u = db.getUser(s.id);
   if (!u) return null;
-  return { ...u, isAdmin: ADMINS.has(u.id) };
+  return u;
+}
+
+// ── 伺服器管理者權限:向 Discord 即時計算(擁有者,或身分組權限聯集含 ADMINISTRATOR)──
+const ADMINISTRATOR = 8n;
+const permCache = new Map(); // userId -> { at, ok, why }
+const PERM_TTL = 60 * 1000;
+let guildCache = null;
+async function getGuild() {
+  if (guildCache && Date.now() - guildCache.at < PERM_TTL) return guildCache.g;
+  const g = await discordJson(`${API}/guilds/${GUILD_ID}`, { headers: { Authorization: `Bot ${BOT_TOKEN}` } });
+  guildCache = { at: Date.now(), g }; return g;
+}
+// 回傳 { ok, why }:why = owner | admin-role | not-admin | not-member | error
+async function checkGuildAdmin(userId, { fresh = false } = {}) {
+  if (!BOT_TOKEN) return { ok: false, why: 'error', detail: '伺服器未設定 DISCORD_BOT_TOKEN' };
+  const c = permCache.get(userId);
+  if (!fresh && c && Date.now() - c.at < PERM_TTL) return c;
+  let res;
+  try {
+    const g = await getGuild();
+    let member;
+    try { member = await discordJson(`${API}/guilds/${GUILD_ID}/members/${userId}`, { headers: { Authorization: `Bot ${BOT_TOKEN}` } }); }
+    catch (e) { if (e.status === 404) { res = { ok: false, why: 'not-member' }; } else throw e; }
+    if (!res) {
+      if (String(g.owner_id) === String(userId)) res = { ok: true, why: 'owner' };
+      else {
+        const byId = new Map(g.roles.map((r) => [r.id, r]));
+        let p = BigInt((byId.get(g.id) || { permissions: '0' }).permissions); // @everyone
+        for (const rid of member.roles || []) { const r = byId.get(rid); if (r) p |= BigInt(r.permissions); }
+        res = (p & ADMINISTRATOR) ? { ok: true, why: 'admin-role' } : { ok: false, why: 'not-admin' };
+      }
+    }
+  } catch (e) {
+    // 查詢失敗時一律拒絕(寧可進不去,不可誤放行);不快取錯誤
+    return { ok: false, why: 'error', detail: String(e.body || e.message || e).slice(0, 100) };
+  }
+  res.at = Date.now(); permCache.set(userId, res); return res;
 }
 
 function attachUser(req, _res, next) { req.user = currentUser(req); next(); }
-function requireAdmin(req, res, next) {
+function denyPage(res, status, title, msg, extra = '') {
+  res.status(status).send(`<meta charset="utf-8"><meta name="robots" content="noindex"><body style="font-family:sans-serif;max-width:560px;margin:60px auto;padding:0 16px"><h2>${title}</h2><p>${msg}</p>${extra}<p><a href="/">返回首頁</a></p></body>`);
+}
+const DENY = {
+  'not-admin': ['沒有進入權限', '後台只開放給「在聯盟伺服器擁有管理員權限」的成員。你的帳號在伺服器內沒有管理員權限。'],
+  'not-member': ['沒有進入權限', '你的 Discord 帳號不在聯盟伺服器內,無法進入後台。'],
+  'error': ['暫時無法確認權限', '無法向 Discord 確認你的管理員權限,為安全起見先拒絕。請稍後再試。'],
+};
+// 後台守門:需 Discord 登入,且每次(60 秒內快取)向 Discord 重新確認伺服器管理員權限
+async function requireAdmin(req, res, next) {
   if (!req.user) return res.redirect('/auth/discord?next=' + encodeURIComponent(req.originalUrl));
-  if (!req.user.isAdmin) return res.status(403).send('forbidden');
-  next();
+  const r = await checkGuildAdmin(req.user.id);
+  if (r.ok) { req.adminWhy = r.why; return next(); }
+  const [t, m] = DENY[r.why] || DENY.error;
+  denyPage(res, r.why === 'error' ? 503 : 403, t, m, r.detail ? `<p style="color:#888">細節:${String(r.detail).replace(/[<>&]/g, '')}</p>` : '');
 }
 
 async function discordJson(url, opts = {}) {
   // Discord 官方要求 API 請求帶 User-Agent,缺少時雲端 IP 較容易被 Cloudflare 擋下
-  opts.headers = { 'User-Agent': 'DiscordBot (https://ussr-website.onrender.com, 1.0)', Accept: 'application/json', ...(opts.headers || {}) };
+  opts.headers = { 'User-Agent': 'DiscordBot (https://cccp-website.onrender.com, 1.0)', Accept: 'application/json', ...(opts.headers || {}) };
   let r, t;
   for (let attempt = 0; ; attempt++) {
     r = await fetch(url, { ...opts, signal: AbortSignal.timeout(15000) });
@@ -149,4 +193,4 @@ function mount(app) {
 
 const avatarUrl = (u) => u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=128` : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`;
 
-module.exports = { mount, attachUser, requireAdmin, avatarUrl, ADMINS, GUILD_ID };
+module.exports = { mount, attachUser, requireAdmin, checkGuildAdmin, avatarUrl, GUILD_ID };

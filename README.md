@@ -43,3 +43,10 @@ Discord Developer Portal > OAuth2 > Redirects 需加入 `BASE_URL/auth/discord/c
 - 使用 `@napi-rs/canvas` 產圖,字體 Noto Serif/Sans TC(SIL OFL 授權)放在 `fonts/`。
 - 不保存照片與成品:成品只放記憶體 10 分鐘供下載。限制:照片 5 MB 內、僅 JPG/PNG/WebP(以檔頭驗證)、每 IP 每分鐘 6 次。
 - 護照編號與簽發日期由系統產生。內容為角色扮演用虛構證件。
+
+## 管理後台權限(/admin)
+- 以 Discord 登入,且必須在聯盟伺服器擁有「管理員」權限(伺服器擁有者,或任一身分組含 ADMINISTRATOR)才能進入。
+- 權限由 Bot 即時向 Discord 查詢(60 秒快取),被撤權後約 1 分鐘內失效;查詢失敗一律拒絕。
+- 不再使用 `ADMIN_DISCORD_IDS`。
+- 備援:環境變數 `ADMIN_PASSWORD_LOGIN=1` 才開放以 `SESSION_SECRET` 密碼登入(預設關閉)。
+- 部署區域:Render 免費方案 Oregon 的共用出口 IP 被 Discord 封鎖,已改部署到 Singapore(cccp-website)。

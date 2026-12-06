@@ -1,9 +1,12 @@
-// 密碼式管理後台:以 SESSION_SECRET 為密碼,可編輯 data/*.json 全部內容
+// 管理後台:Discord 登入 + 伺服器管理員權限(即時向 Discord 確認);可編輯 data/*.json 全部內容
+// 備援:設環境變數 ADMIN_PASSWORD_LOGIN=1 才啟用 SESSION_SECRET 密碼登入(Discord 無法使用時救急)
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const db = require('./db');
+const auth = require('./auth');
+const PASSWORD_LOGIN = process.env.ADMIN_PASSWORD_LOGIN === '1';
 
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
 const DEFAULT_DIR = path.join(__dirname, 'data');
@@ -69,24 +72,30 @@ function mount(app) {
   r.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
   const session = (req) => verify(req.cookies && req.cookies.adm);
-  const guard = (req, res, next) => (session(req) ? next() : res.redirect('/admin/login'));
-  const csrfOk = (req) => { const s = session(req); return s && req.body && typeof req.body.csrf === 'string' && req.body.csrf === s.csrf; };
+  // Discord 路線:每個請求即時確認伺服器管理員權限;並以簽名 cookie 內的 csrf 防護表單
+  const csrfFor = (req) => crypto.createHmac('sha256', COOKIE_KEY).update('csrf:' + req.user.id + ':' + String(req.cookies.sid || '').slice(-16)).digest('base64url');
+  const guard = async (req, res, next) => {
+    if (PASSWORD_LOGIN && session(req)) { req.csrf = session(req).csrf; return next(); }
+    return auth.requireAdmin(req, res, () => { req.csrf = csrfFor(req); next(); });
+  };
+  const csrfOk = (req) => typeof req.body?.csrf === 'string' && req.body.csrf === req.csrf;
 
   r.get('/login', (req, res) => {
+    if (!PASSWORD_LOGIN) return res.redirect('/auth/discord?next=/admin');
     if (session(req)) return res.redirect('/admin');
-    const warn = !SESSION_SECRET ? '<div class="msg err">伺服器尚未設定 SESSION_SECRET,後台無法登入。</div>' : '';
-    res.send(page('登入', `<h1>管理後台登入</h1>${warn}${req.query.e ? '<div class="msg err">密碼錯誤或嘗試次數過多。</div>' : ''}<form method="post" action="/admin/login"><p>密碼(即 Render 環境變數 SESSION_SECRET)</p><p><input type="password" name="password" autocomplete="current-password" autofocus></p><p><button class="btn btn-red">登入</button></p></form>`));
+    const warn = !SESSION_SECRET ? '<div class="msg err">伺服器尚未設定 SESSION_SECRET,密碼備援無法登入。</div>' : '';
+    res.send(page('登入', `<h1>管理後台登入</h1><p><a class="btn btn-red" href="/auth/discord?next=/admin">用 Discord 登入(伺服器管理員)</a></p><hr>${warn}${req.query.e ? '<div class="msg err">密碼錯誤或嘗試次數過多。</div>' : ''}<form method="post" action="/admin/login"><p>備援:密碼(Render 環境變數 SESSION_SECRET)</p><p><input type="password" name="password" autocomplete="current-password"></p><p><button class="btn btn-outline-dark">密碼登入</button></p></form>`));
   });
   r.post('/login', (req, res) => {
+    if (!PASSWORD_LOGIN) return res.status(404).send('not found');
     const ip = req.ip;
     if (limited(ip) || !passwordOk(req.body.password)) { noteFail(ip); return res.redirect('/admin/login?e=1'); }
     res.cookie('adm', sign({ csrf: crypto.randomBytes(16).toString('hex'), exp: Date.now() + 8 * 3600 * 1000 }), cookieOpts(8 * 3600 * 1000));
     res.redirect('/admin');
   });
-  r.post('/logout', (req, res) => { res.clearCookie('adm', { path: '/admin' }); res.redirect('/admin/login'); });
+  r.post('/logout', (req, res) => { res.clearCookie('adm', { path: '/admin' }); res.clearCookie('sid', { path: '/' }); res.redirect('/'); });
 
   r.get('/', guard, (req, res) => {
-    const s = session(req);
     const items = Object.entries(FILES).map(([f, d]) => {
       const edited = db.isEdited(f);
       return `<div class="item"><div><b>${esc(f)}</b>${edited ? ' <span class="tag ok">已編輯</span>' : ''}<br><small>${esc(d)}</small></div><a class="btn btn-red" href="/admin/edit/${encodeURIComponent(f)}">編輯</a></div>`;
@@ -94,18 +103,17 @@ function mount(app) {
     const persist = db.mode === 'file' ? '<div class="msg err">未連接資料庫(DATABASE_URL 未設定):後台的修改在伺服器重啟或重新部署後會消失。</div>' : `<div class="msg ok">資料庫已連線(${esc(db.mode)}),修改會永久保存。</div>`;
     res.send(page('內容管理', `<h1>內容管理</h1>${persist}${req.query.saved ? '<div class="msg ok">已儲存,前台立即生效。</div>' : ''}<div class="list">${items}</div>
       <p>地圖圖片:將 <code>map.png</code> 放進倉庫的 <code>public/img/</code>。</p>
-      <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="${esc(s.csrf)}"><button class="btn btn-outline-dark">登出</button></form>`));
+      <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="${esc(req.csrf)}"><button class="btn btn-outline-dark">登出</button></form>`));
   });
 
   r.get('/edit/:file', guard, (req, res) => {
     const f = req.params.file; if (!FILES[f]) return res.status(404).send('not found');
-    const s = session(req);
     const text = JSON.stringify(loadContent(f), null, 2);
     const msg = req.query.e ? `<div class="msg err">儲存失敗:${esc(req.query.e)}</div>` : '';
     res.send(page('編輯 ' + f, `<h1>編輯 ${esc(f)}</h1><p>${esc(FILES[f])}。內容須為合法 JSON,儲存前會自動檢查並備份舊版。</p>${msg}
-      <form method="post" action="/admin/edit/${encodeURIComponent(f)}"><input type="hidden" name="csrf" value="${esc(s.csrf)}"><textarea name="content" spellcheck="false">${esc(text)}</textarea>
+      <form method="post" action="/admin/edit/${encodeURIComponent(f)}"><input type="hidden" name="csrf" value="${esc(req.csrf)}"><textarea name="content" spellcheck="false">${esc(text)}</textarea>
       <div class="bar"><button class="btn btn-red">儲存</button><a class="btn btn-outline-dark" href="/admin">取消</a></div></form>
-      <form method="post" action="/admin/reset/${encodeURIComponent(f)}" onsubmit="return confirm('還原成倉庫預設內容?目前編輯會被覆蓋(會先備份)。')"><input type="hidden" name="csrf" value="${esc(s.csrf)}"><div class="bar"><button class="btn btn-outline-dark">還原為預設</button></div></form>`));
+      <form method="post" action="/admin/reset/${encodeURIComponent(f)}" onsubmit="return confirm('還原成倉庫預設內容?目前編輯會被覆蓋(會先備份)。')"><input type="hidden" name="csrf" value="${esc(req.csrf)}"><div class="bar"><button class="btn btn-outline-dark">還原為預設</button></div></form>`));
   });
 
   r.post('/edit/:file', guard, async (req, res) => {
