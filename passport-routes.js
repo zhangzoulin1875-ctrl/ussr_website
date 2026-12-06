@@ -56,7 +56,7 @@ function formHtml(v = {}, err = '') {
       ${t('authority', '簽發機關', '例:聯盟內務部')}
       ${t('note', '備註(選填)', '')}
     </div>
-    <p class="pp-tip">護照編號與簽發日期由系統自動產生。本功能為角色扮演用虛構證件,照片與資料不會被保存。</p>
+    <p class="pp-tip">護照編號與簽發日期由系統自動產生。本功能僅限管理員使用,為角色扮演用虛構證件,照片與資料不會被保存。</p>
     <p class="center"><button class="btn btn-gold big" type="submit" id="ppBtn">☭ 辦理護照</button></p>
   </form>
 </section>
@@ -81,12 +81,12 @@ function resultHtml(token, d) {
 </section>`;
 }
 
-function mount(app, { layout, pageHead, load, esc: _e }) {
+function mount(app, { layout, pageHead, load, esc: _e, adminOnly }) {
   const render = (res, status, title, sub, body) => res.status(status).send(layout(load('site.json'), '/passport', title, pageHead(title, sub) + body));
 
-  app.get('/passport', (_req, res) => render(res, 200, '護照自動辦理', '上傳大頭貼、填寫資料,立即生成你的聯盟護照', formHtml()));
+  app.get('/passport', adminOnly, (_req, res) => render(res, 200, '護照自動辦理', '上傳大頭貼、填寫資料,立即生成你的聯盟護照', formHtml()));
 
-  app.post('/passport/generate', (req, res, next) => {
+  app.post('/passport/generate', adminOnly, (req, res, next) => {
     if (limited(req)) return render(res, 429, '護照自動辦理', '請稍後再試', formHtml({}, '辦理太頻繁了,請一分鐘後再試。'));
     upload.single('photo')(req, res, (e) => {
       if (e) return render(res, 400, '護照自動辦理', '', formHtml(req.body, e.code === 'LIMIT_FILE_SIZE' ? '照片超過 5 MB,請壓縮後再上傳。' : '上傳失敗,請重試。'));
@@ -110,7 +110,7 @@ function mount(app, { layout, pageHead, load, esc: _e }) {
 
   const get = (token) => { const v = /^[a-f0-9]{32}$/.test(token) ? store.get(token) : null; return v && v.expires > Date.now() ? v : null; };
 
-  app.get('/passport/img/:token/:i', (req, res) => {
+  app.get('/passport/img/:token/:i', adminOnly, (req, res) => {
     const v = get(req.params.token), i = Number(req.params.i);
     if (!v || !Number.isInteger(i) || !v.pages[i]) return res.status(404).send('檔案已過期或不存在');
     res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -121,7 +121,7 @@ function mount(app, { layout, pageHead, load, esc: _e }) {
     res.send(v.pages[i].buf);
   });
 
-  app.get('/passport/zip/:token', (req, res) => {
+  app.get('/passport/zip/:token', adminOnly, (req, res) => {
     const v = get(req.params.token); if (!v) return res.status(404).send('檔案已過期或不存在');
     res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'private, no-store', 'Content-Disposition': `attachment; filename="passport.zip"; filename*=UTF-8''${encodeURIComponent('蘇聯護照-' + v.name)}.zip` });
     const ZN = ['01-cover', '02-data-page', '03-residence', '04-marriage-military', '05-notes'];

@@ -19,7 +19,6 @@ const NAV = [
   ['/constitution', '憲法法律'],
   ['/news', '新聞公告'],
   ['/history', '歷史地圖'],
-  ['/passport', '辦理護照'],
   ['/join', '加入我們'],
 ];
 
@@ -167,7 +166,7 @@ app.get('/history', (_req, res) => {
   res.send(layout(site, '/history', '歷史與地圖', body));
 });
 
-require('./passport-routes').mount(app, { layout, pageHead, load, esc });
+require('./passport-routes').mount(app, { layout, pageHead, load, esc, adminOnly: auth.requireAdmin });
 
 app.get('/join', (_req, res) => {
   const site = load('site.json');
@@ -197,7 +196,7 @@ app.get('/account', async (req, res) => {
     <div>
       <h2>${esc(u.globalName || u.username)}</h2>
       <p>@${esc(u.username)} · ID ${esc(u.id)}</p>
-      <p>${u.inGuild ? '<span class="tag ok">已在聯盟伺服器</span>' : '<span class="tag warn">尚未加入聯盟伺服器</span>'}${isAdmin ? ' <span class="tag">管理員</span> <a href="/admin">進入後台</a>' : ''}</p>
+      <p>${u.inGuild ? '<span class="tag ok">已在聯盟伺服器</span>' : '<span class="tag warn">尚未加入聯盟伺服器</span>'}${isAdmin ? ' <span class="tag">管理員</span> <a href="/admin">進入後台</a> · <a href="/passport">辦理護照</a>' : ''}</p>
       ${u.nick ? `<p>伺服器暱稱:${esc(u.nick)}</p>` : ''}
       <p class="small-note">綁定時間:${esc(u.boundAt)}</p>
     </div>
