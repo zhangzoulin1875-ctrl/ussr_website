@@ -82,7 +82,6 @@ app.get('/', (_req, res) => {
 <section class="hero">
   <div class="hero-rays" aria-hidden="true"></div>
   <div class="hero-sparks" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</div>
-  <div class="flagpole" aria-hidden="true"><span class="pole"></span><img class="flag" src="/img/flag.svg" alt="" width="388" height="208"></div>
   <div class="hero-star">☭</div>
   <h1>${esc(site.name)}</h1>
   <p class="hero-motto">${esc(site.motto)}</p>
