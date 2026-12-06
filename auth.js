@@ -64,11 +64,13 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-async function discordJson(url, opts) {
-  const r = await fetch(url, opts);
+async function discordJson(url, opts = {}) {
+  // Discord 官方要求 API 請求帶 User-Agent,缺少時雲端 IP 較容易被 Cloudflare 擋下
+  opts.headers = { 'User-Agent': 'DiscordBot (https://ussr-website.onrender.com, 1.0)', Accept: 'application/json', ...(opts.headers || {}) };
+  const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(15000) });
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = { raw: t }; }
-  if (!r.ok) { const e = new Error(`Discord ${r.status}: ${t.slice(0, 200)}`); e.status = r.status; e.code = (j && (j.error || j.code)) || 'unknown'; throw e; }
+  if (!r.ok) { const e = new Error(`Discord ${r.status}: ${t.slice(0, 200)}`); e.status = r.status; e.code = (j && (j.error || j.code)) || ('http_' + r.status); e.body = t.replace(/\s+/g, ' ').slice(0, 80); throw e; }
   return j;
 }
 
@@ -83,22 +85,26 @@ function mount(app) {
   });
 
   app.get('/auth/discord/callback', async (req, res) => {
+    let _step = 'init';
     try {
       const saved = verify(req.cookies && req.cookies.oauth_state);
       res.clearCookie('oauth_state', { path: '/' });
       if (req.query.error) return res.redirect('/?login=denied');
       if (!saved || !req.query.state || saved.state !== req.query.state || !req.query.code) return res.status(400).send('登入驗證失敗(state 不符),請重新嘗試。');
+      _step = 'token';
       const tok = await discordJson(`${API}/oauth2/token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64') },
         body: new URLSearchParams({ grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: redirectUri(req) }),
       });
+      _step = 'identify';
       const me = await discordJson(`${API}/users/@me`, { headers: { Authorization: `${tok.token_type} ${tok.access_token}` } });
       // 以 Bot 檢查是否為伺服器成員(Bot 可讀單一成員,不需 Members Intent)
       let member = null;
       if (BOT_TOKEN) {
         try { member = await discordJson(`${API}/guilds/${GUILD_ID}/members/${me.id}`, { headers: { Authorization: `Bot ${BOT_TOKEN}` } }); } catch { member = null; }
       }
+      _step = 'save';
       const db = readDb();
       const prev = db.users[me.id] || {};
       db.users[me.id] = {
@@ -116,13 +122,16 @@ function mount(app) {
       res.cookie('sid', sign({ id: me.id, exp: Date.now() + 7 * 864e5 }), cookieOpts(7 * 864e5));
       res.redirect(saved.next || '/account');
     } catch (e) {
-      console.error('oauth callback error:', e.message);
+      if (e && typeof e === 'object' && !e.step) e.step = typeof _step === 'string' ? _step : 'unknown';
+      console.error('oauth callback error:', e && e.stack || e);
+      const step = (e && e.step) || 'unknown';
+      const detail = String((e && (e.body ? 'HTTP ' + e.status + ' ' + e.body : (e.cause && e.cause.code || e.cause && e.cause.message || e.message))) || e).replace(/[<>&]/g, '').slice(0, 160);
       const hint = {
         invalid_client: '網站設定的 DISCORD_CLIENT_SECRET 不正確或已被重置,請管理員到 Render 更新。',
         invalid_grant: '授權碼無效或已過期,或 Redirect URI 與 Discord 後台不一致,請重新登入。',
         invalid_request: '請求格式錯誤,請檢查 BASE_URL 與 Discord 後台 Redirects 是否一致。',
       }[e.code] || '請稍後再試。';
-      res.status(500).send(`<meta charset="utf-8"><body style="font-family:sans-serif;max-width:560px;margin:60px auto;padding:0 16px"><h2>Discord 登入失敗</h2><p>${hint}</p><p style="color:#888">錯誤代碼:${String(e.code).replace(/[<>&]/g,'')}</p><p><a href="/">返回首頁</a></p></body>`);
+      res.status(500).send(`<meta charset="utf-8"><body style="font-family:sans-serif;max-width:560px;margin:60px auto;padding:0 16px"><h2>Discord 登入失敗</h2><p>${hint}</p><p style="color:#888">錯誤代碼:${String(e.code).replace(/[<>&]/g,'')}</p><p style="color:#888">步驟:${step}<br>細節:${detail}</p><p><a href="/">返回首頁</a></p></body>`);
     }
   });
 
