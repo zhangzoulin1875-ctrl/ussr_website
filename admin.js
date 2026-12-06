@@ -3,14 +3,10 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
+const db = require('./db');
 
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'storage');
 const DEFAULT_DIR = path.join(__dirname, 'data');
-const CONTENT_DIR = path.join(DATA_DIR, 'content');
-const BACKUP_DIR = path.join(DATA_DIR, 'content-backups');
-fs.mkdirSync(CONTENT_DIR, { recursive: true });
-fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
 // cookie 簽章金鑰由 SESSION_SECRET 衍生,cookie 內不含密碼
 const COOKIE_KEY = crypto.createHmac('sha256', SESSION_SECRET || 'unset').update('admin-cookie-v1').digest();
@@ -25,9 +21,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 // 供前台讀取:優先用後台編輯過的版本
 function loadContent(name) {
-  const edited = path.join(CONTENT_DIR, name);
-  const file = fs.existsSync(edited) ? edited : path.join(DEFAULT_DIR, name);
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const edited = db.getEdited(name);
+  if (edited !== undefined) return edited;
+  return JSON.parse(fs.readFileSync(path.join(DEFAULT_DIR, name), 'utf8'));
 }
 
 const sign = (obj) => { const b = Buffer.from(JSON.stringify(obj)).toString('base64url'); return b + '.' + crypto.createHmac('sha256', COOKIE_KEY).update(b).digest('base64url'); };
@@ -92,10 +88,10 @@ function mount(app) {
   r.get('/', guard, (req, res) => {
     const s = session(req);
     const items = Object.entries(FILES).map(([f, d]) => {
-      const edited = fs.existsSync(path.join(CONTENT_DIR, f));
+      const edited = db.isEdited(f);
       return `<div class="item"><div><b>${esc(f)}</b>${edited ? ' <span class="tag ok">已編輯</span>' : ''}<br><small>${esc(d)}</small></div><a class="btn btn-red" href="/admin/edit/${encodeURIComponent(f)}">編輯</a></div>`;
     }).join('');
-    const persist = process.env.DATA_DIR ? '' : '<div class="msg err">未設定 DATA_DIR(未掛 Render Disk):後台的修改在伺服器重啟或重新部署後會消失。</div>';
+    const persist = db.mode === 'file' ? '<div class="msg err">未連接資料庫(DATABASE_URL 未設定):後台的修改在伺服器重啟或重新部署後會消失。</div>' : `<div class="msg ok">資料庫已連線(${esc(db.mode)}),修改會永久保存。</div>`;
     res.send(page('內容管理', `<h1>內容管理</h1>${persist}${req.query.saved ? '<div class="msg ok">已儲存,前台立即生效。</div>' : ''}<div class="list">${items}</div>
       <p>地圖圖片:將 <code>map.png</code> 放進倉庫的 <code>public/img/</code>。</p>
       <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="${esc(s.csrf)}"><button class="btn btn-outline-dark">登出</button></form>`));
@@ -112,23 +108,20 @@ function mount(app) {
       <form method="post" action="/admin/reset/${encodeURIComponent(f)}" onsubmit="return confirm('還原成倉庫預設內容?目前編輯會被覆蓋(會先備份)。')"><input type="hidden" name="csrf" value="${esc(s.csrf)}"><div class="bar"><button class="btn btn-outline-dark">還原為預設</button></div></form>`));
   });
 
-  const backup = (f) => { const cur = path.join(CONTENT_DIR, f); if (fs.existsSync(cur)) fs.copyFileSync(cur, path.join(BACKUP_DIR, `${Date.now()}-${f}`)); };
-  const writeAtomic = (file, text) => { const t = file + '.tmp'; fs.writeFileSync(t, text); fs.renameSync(t, file); };
-
-  r.post('/edit/:file', guard, (req, res) => {
+  r.post('/edit/:file', guard, async (req, res) => {
     const f = req.params.file; if (!FILES[f]) return res.status(404).send('not found');
     if (!csrfOk(req)) return res.status(403).send('csrf');
     let parsed;
     try { parsed = JSON.parse(String(req.body.content || '')); } catch (e) { return res.redirect(`/admin/edit/${encodeURIComponent(f)}?e=${encodeURIComponent('JSON 格式錯誤:' + e.message)}`); }
     const expectArray = Array.isArray(loadContent(f));
     if (expectArray !== Array.isArray(parsed) || typeof parsed !== 'object' || parsed === null) return res.redirect(`/admin/edit/${encodeURIComponent(f)}?e=${encodeURIComponent('頂層結構與原檔不符(陣列/物件)')}`);
-    backup(f); writeAtomic(path.join(CONTENT_DIR, f), JSON.stringify(parsed, null, 2));
+    await db.saveContent(f, parsed);
     res.redirect('/admin?saved=1');
   });
-  r.post('/reset/:file', guard, (req, res) => {
+  r.post('/reset/:file', guard, async (req, res) => {
     const f = req.params.file; if (!FILES[f]) return res.status(404).send('not found');
     if (!csrfOk(req)) return res.status(403).send('csrf');
-    backup(f); try { fs.unlinkSync(path.join(CONTENT_DIR, f)); } catch {}
+    await db.resetContent(f);
     res.redirect('/admin?saved=1');
   });
 

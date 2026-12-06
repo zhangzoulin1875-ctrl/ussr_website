@@ -10,7 +10,9 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "cookie-parser": "^1.4.7",
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "pg": "^8.23.1"
   }
 }

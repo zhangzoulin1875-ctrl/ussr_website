@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const db = require('./db');
 
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1578917087198580798';
 const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
@@ -13,15 +14,10 @@ const ADMINS = new Set(
   (process.env.ADMIN_DISCORD_IDS || '1356068158435234022').split(',').map((s) => s.trim()).filter(Boolean)
 );
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update('dev-' + CLIENT_SECRET).digest('hex');
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'storage');
-const DB_FILE = path.join(DATA_DIR, 'users.json');
 const API = 'https://discord.com/api/v10';
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!CLIENT_SECRET) console.warn('[auth] DISCORD_CLIENT_SECRET 未設定');
 if (!process.env.BASE_URL) console.warn('[auth] BASE_URL 未設定,將由請求推測回呼網址');
-const readDb = () => { try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { return { users: {} }; } };
-const writeDb = (db) => { const t = DB_FILE + '.tmp'; fs.writeFileSync(t, JSON.stringify(db, null, 2)); fs.renameSync(t, DB_FILE); };
 
 const b64 = (b) => Buffer.from(b).toString('base64url');
 function sign(payload) {
@@ -52,7 +48,7 @@ const cookieOpts = (maxAge) => ({ httpOnly: true, sameSite: 'lax', secure: isPro
 function currentUser(req) {
   const s = verify(req.cookies && req.cookies.sid);
   if (!s) return null;
-  const u = readDb().users[s.id];
+  const u = db.getUser(s.id);
   if (!u) return null;
   return { ...u, isAdmin: ADMINS.has(u.id) };
 }
@@ -113,9 +109,8 @@ function mount(app) {
         try { member = await discordJson(`${API}/guilds/${GUILD_ID}/members/${me.id}`, { headers: { Authorization: `Bot ${BOT_TOKEN}` } }); } catch { member = null; }
       }
       _step = 'save';
-      const db = readDb();
-      const prev = db.users[me.id] || {};
-      db.users[me.id] = {
+      const prev = db.getUser(me.id) || {};
+      await db.saveUser({
         id: me.id,
         username: me.username,
         globalName: me.global_name || null,
@@ -125,8 +120,7 @@ function mount(app) {
         roles: member ? member.roles : [],
         boundAt: prev.boundAt || new Date().toISOString(),
         lastLogin: new Date().toISOString(),
-      };
-      writeDb(db);
+      });
       res.cookie('sid', sign({ id: me.id, exp: Date.now() + 7 * 864e5 }), cookieOpts(7 * 864e5));
       res.redirect(saved.next || '/account');
     } catch (e) {
@@ -146,13 +140,13 @@ function mount(app) {
 
   app.post('/auth/logout', (req, res) => { res.clearCookie('sid', { path: '/' }); res.redirect('/'); });
 
-  app.post('/auth/unbind', (req, res) => {
+  app.post('/auth/unbind', async (req, res) => {
     if (!req.user) return res.redirect('/');
-    const db = readDb(); delete db.users[req.user.id]; writeDb(db);
+    db.deleteUser(req.user.id);
     res.clearCookie('sid', { path: '/' }); res.redirect('/?unbound=1');
   });
 }
 
 const avatarUrl = (u) => u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=128` : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`;
 
-module.exports = { mount, attachUser, requireAdmin, readDb, avatarUrl, ADMINS, GUILD_ID };
+module.exports = { mount, attachUser, requireAdmin, avatarUrl, ADMINS, GUILD_ID };

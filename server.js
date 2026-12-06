@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const cookieParser = require('cookie-parser');
 const auth = require('./auth');
+const db = require('./db');
 const admin = require('./admin');
 
 const app = express();
@@ -204,8 +205,7 @@ app.get('/account', (req, res) => {
 
 app.get('/admin/discord', auth.requireAdmin, (req, res) => {
   const site = load('site.json');
-  const db = auth.readDb();
-  const users = Object.values(db.users).sort((a, b) => b.lastLogin.localeCompare(a.lastLogin));
+  const users = db.allUsers().sort((a, b) => b.lastLogin.localeCompare(a.lastLogin));
   const body = `${pageHead('管理後台', '僅限管理員')}
 <section class="container">
   <div class="facts">
@@ -214,7 +214,7 @@ app.get('/admin/discord', auth.requireAdmin, (req, res) => {
     <div><span>管理員數</span><b>${auth.ADMINS.size}</b></div>
   </div>
   <h2 class="section-title">管理員(Discord ID)</h2>
-  <ul class="republics">${[...auth.ADMINS].map((id) => `<li>${esc(id)}${db.users[id] ? ' · ' + esc(db.users[id].globalName || db.users[id].username) : ' · (尚未登入)'}</li>`).join('')}</ul>
+  <ul class="republics">${[...auth.ADMINS].map((id) => `<li>${esc(id)}${db.getUser(id) ? ' · ' + esc(db.getUser(id).globalName || db.getUser(id).username) : ' · (尚未登入)'}</li>`).join('')}</ul>
   <p class="small-note">管理員由環境變數 ADMIN_DISCORD_IDS(逗號分隔)設定。</p>
   <h2 class="section-title">已綁定用戶</h2>
   <table class="laws"><thead><tr><th></th><th>名稱</th><th>Discord ID</th><th>伺服器</th><th>綁定時間</th><th>最近登入</th></tr></thead>
@@ -228,4 +228,12 @@ app.use((_req, res) => {
   res.status(404).send(layout(site, '', '404', `${pageHead('404', '同志,您要找的頁面不存在。')}<p class="center"><a class="btn btn-red" href="/">返回首頁</a></p>`));
 });
 
-app.listen(PORT, () => console.log(`USSR website running on port ${PORT}`));
+(async () => {
+  try { await db.init(); }
+  catch (e) {
+    // 資料庫暫時連不上時不讓整站掛掉:以檔案模式啟動,並在日誌留下原因
+    console.error('[db] 初始化失敗,以空資料啟動:', String(e.message).replace(/:[^@:\s]*@/, ':***@'));
+  }
+  app.listen(PORT, () => console.log(`USSR website running on port ${PORT} (storage: ${db.mode})`));
+})();
+process.on('SIGTERM', async () => { try { await db.flush(); } finally { process.exit(0); } });
