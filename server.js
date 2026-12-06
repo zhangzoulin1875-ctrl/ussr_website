@@ -73,29 +73,6 @@ app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 auth.mount(app);
 admin.mount(app);
 
-// [暫時診斷] 測 Render 出口 IP 對 Discord 各端點的狀態;用完即刪
-app.get('/_diag/discord', async (_req, res) => {
-  const UA = 'DiscordBot (https://ussr-website.onrender.com, 1.0)';
-  const T = [
-    ['GET /gateway(公開)', 'https://discord.com/api/v10/gateway', {}],
-    ['GET /users/@me(假token)', 'https://discord.com/api/v10/users/@me', { headers: { Authorization: 'Bearer x' } }],
-    ['POST /oauth2/token(假code)', 'https://discord.com/api/v10/oauth2/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=authorization_code&code=x&redirect_uri=x&client_id=1&client_secret=x' }],
-    ['GET discord.com/api/v9/gateway', 'https://discord.com/api/v9/gateway', {}],
-    ['GET discordapp.com/api/v10/gateway', 'https://discordapp.com/api/v10/gateway', {}],
-    ['GET canary.discord.com gateway', 'https://canary.discord.com/api/v10/gateway', {}],
-    ['GET ptb.discord.com gateway', 'https://ptb.discord.com/api/v10/gateway', {}],
-  ];
-  const out = [];
-  for (const [name, url, o] of T) {
-    try {
-      const r = await fetch(url, { ...o, headers: { 'User-Agent': UA, ...(o.headers || {}) }, signal: AbortSignal.timeout(12000) });
-      const t = (await r.text()).replace(/\s+/g, ' ').slice(0, 90);
-      out.push({ name, status: r.status, cf: r.headers.get('cf-ray') || '', retry: r.headers.get('retry-after') || '', scope: r.headers.get('x-ratelimit-scope') || '', body: t });
-    } catch (e) { out.push({ name, error: String(e.message || e).slice(0, 80) }); }
-  }
-  let ip = ''; try { ip = (await (await fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) })).text()); } catch {}
-  res.json({ egress_ip: ip, results: out });
-});
 app.get('/healthz', (_req, res) => res.send('ok'));
 
 app.get('/', (_req, res) => {
