@@ -67,8 +67,16 @@ function requireAdmin(req, res, next) {
 async function discordJson(url, opts = {}) {
   // Discord 官方要求 API 請求帶 User-Agent,缺少時雲端 IP 較容易被 Cloudflare 擋下
   opts.headers = { 'User-Agent': 'DiscordBot (https://ussr-website.onrender.com, 1.0)', Accept: 'application/json', ...(opts.headers || {}) };
-  const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(15000) });
-  const t = await r.text();
+  let r, t;
+  for (let attempt = 0; ; attempt++) {
+    r = await fetch(url, { ...opts, signal: AbortSignal.timeout(15000) });
+    t = await r.text();
+    if (r.status !== 429 || attempt >= 2) break;
+    let wait = Number(r.headers.get('retry-after'));
+    try { const jj = JSON.parse(t); if (jj && jj.retry_after) wait = Number(jj.retry_after); } catch {}
+    if (!(wait > 0) || wait > 6) break; // 要等太久就不卡住使用者,直接回報
+    await new Promise((res) => setTimeout(res, Math.ceil(wait * 1000) + 200));
+  }
   let j; try { j = JSON.parse(t); } catch { j = { raw: t }; }
   if (!r.ok) { const e = new Error(`Discord ${r.status}: ${t.slice(0, 200)}`); e.status = r.status; e.code = (j && (j.error || j.code)) || ('http_' + r.status); e.body = t.replace(/\s+/g, ' ').slice(0, 80); throw e; }
   return j;
@@ -129,6 +137,7 @@ function mount(app) {
       const hint = {
         invalid_client: '網站設定的 DISCORD_CLIENT_SECRET 不正確或已被重置,請管理員到 Render 更新。',
         invalid_grant: '授權碼無效或已過期,或 Redirect URI 與 Discord 後台不一致,請重新登入。',
+        http_429: 'Discord 暫時限制了本站伺服器的連線(多半是共用主機 IP 被限流),通常幾十分鐘到數小時內會自動解除。請稍後再按一次「Discord 登入」。若長期出現,請管理員改用付費主機方案或固定出口 IP。',
         invalid_request: '請求格式錯誤,請檢查 BASE_URL 與 Discord 後台 Redirects 是否一致。',
       }[e.code] || '請稍後再試。';
       res.status(500).send(`<meta charset="utf-8"><body style="font-family:sans-serif;max-width:560px;margin:60px auto;padding:0 16px"><h2>Discord 登入失敗</h2><p>${hint}</p><p style="color:#888">錯誤代碼:${String(e.code).replace(/[<>&]/g,'')}</p><p style="color:#888">步驟:${step}<br>細節:${detail}</p><p><a href="/">返回首頁</a></p></body>`);
