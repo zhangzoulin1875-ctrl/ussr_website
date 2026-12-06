@@ -202,3 +202,9 @@ nav a:hover::after{transform:scaleX(1)}nav a.active::after,nav a:hover.active::a
 .pp-card figcaption a{color:var(--red)}
 /* 導覽項目變多後,中等寬度時縮小間距,避免提早折行 */
 @media(max-width:1180px) and (min-width:821px){nav{gap:0}nav a{padding:8px 9px;font-size:.93rem}.brand small{display:none}}
+
+/* 公文模板系統表單 */
+.pp-form textarea{width:100%;font:inherit;font-weight:400;color:var(--ink);padding:9px 12px;border:2px solid #e3cf92;border-radius:4px;background:#fff;resize:vertical;line-height:1.6}
+.pp-form textarea:focus{outline:none;border-color:var(--red);box-shadow:0 0 0 3px rgba(179,0,0,.15)}
+.pp-grid label.full{grid-column:1/-1}
+.pp-grid label.full textarea{margin-top:4px}
