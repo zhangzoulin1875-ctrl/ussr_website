@@ -48,17 +48,19 @@ function layout(site, active, title, body) {
 </header>
 <main>${body}</main>
 <footer>
+  <img class="footer-flag" src="/img/flag.svg" alt="" width="120" height="64" loading="lazy">
   <div class="footer-star">☭</div>
   <p class="motto">${esc(site.motto)}</p>
   <p class="small">本站為 Discord 模擬國家的虛構設定,不代表任何現實政治立場。</p>
   <p class="small">© ${new Date().getFullYear()} ${esc(site.name)} · <a href="/admin" rel="nofollow">管理</a></p>
 </footer>
+<button class="to-top" aria-label="回到頂端" title="回到頂端">▲</button>
 <script src="/js/main.js"></script>
 </body>
 </html>`;
 }
 
-const pageHead = (t, sub) => `<section class="page-head"><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</section>`;
+const pageHead = (t, sub) => `<section class="page-head"><div class="ph-deco" aria-hidden="true"><span>★</span><span>☭</span><span>★</span></div><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</section>`;
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -77,6 +79,9 @@ app.get('/', (_req, res) => {
   const news = load('news.json').slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
   const body = `
 <section class="hero">
+  <div class="hero-rays" aria-hidden="true"></div>
+  <div class="hero-sparks" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</div>
+  <div class="flagpole" aria-hidden="true"><span class="pole"></span><img class="flag" src="/img/flag.svg" alt="" width="388" height="208"></div>
   <div class="hero-star">☭</div>
   <h1>${esc(site.name)}</h1>
   <p class="hero-motto">${esc(site.motto)}</p>
@@ -88,7 +93,7 @@ app.get('/', (_req, res) => {
 <section class="container">
   <h2 class="section-title">國家簡介</h2>
   <div class="about">${site.about.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
-  <div class="facts">
+  <div class="facts reveal-group">
     <div><span>首都</span><b>${esc(site.capital)}</b></div>
     <div><span>建國</span><b>${esc(site.founded)}</b></div>
     <div><span>政體</span><b>${esc(site.government)}</b></div>
@@ -97,7 +102,7 @@ app.get('/', (_req, res) => {
     <div><span>國歌</span><b>${esc(site.anthem)}</b></div>
   </div>
   <h2 class="section-title">立國三柱</h2>
-  <div class="cards">${site.pillars.map((p) => `<article class="card"><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></article>`).join('')}</div>
+  <div class="cards reveal-group">${site.pillars.map((p) => `<article class="card"><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></article>`).join('')}</div>
   <h2 class="section-title">最新公告</h2>
   <div class="news-list">${news.map(newsItem).join('')}</div>
   <p class="center"><a class="btn btn-red" href="/news">查看全部公告</a></p>
@@ -117,9 +122,9 @@ app.get('/government', (_req, res) => {
   <h2 class="section-title">權力機關</h2>
   <div class="org-chart">${g.organs.map((o) => `<div class="org-node"><small>${esc(o.role)}</small><h3>${esc(o.name)}</h3><p>${esc(o.desc)}</p></div>`).join('<div class="org-arrow">▼</div>')}</div>
   <h2 class="section-title">主要職位</h2>
-  <div class="cards">${g.positions.map((p) => `<article class="card"><h3>${esc(p.title)}</h3><p class="holder">現任:${esc(p.holder)}</p><p>${esc(p.desc)}</p></article>`).join('')}</div>
+  <div class="cards reveal-group">${g.positions.map((p) => `<article class="card"><h3>${esc(p.title)}</h3><p class="holder">現任:${esc(p.holder)}</p><p>${esc(p.desc)}</p></article>`).join('')}</div>
   <h2 class="section-title">人民委員部</h2>
-  <div class="cards">${g.commissariats.map((c) => `<article class="card"><h3>${esc(c.name)}</h3><p>${esc(c.desc)}</p></article>`).join('')}</div>
+  <div class="cards reveal-group">${g.commissariats.map((c) => `<article class="card"><h3>${esc(c.name)}</h3><p>${esc(c.desc)}</p></article>`).join('')}</div>
   <h2 class="section-title">加盟共和國</h2>
   <ul class="republics">${g.republics.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
 </section>`;
@@ -144,7 +149,7 @@ app.get('/news', (_req, res) => {
   const site = load('site.json');
   const news = load('news.json').slice().sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   const body = `${pageHead('新聞公告', '聯盟最新消息與官方公告')}
-<section class="container narrow"><div class="news-list">${news.map(newsItem).join('')}</div></section>`;
+<section class="container narrow"><div class="news-list reveal-group">${news.map(newsItem).join('')}</div></section>`;
   res.send(layout(site, '/news', '新聞公告', body));
 });
 
@@ -155,7 +160,7 @@ app.get('/history', (_req, res) => {
   const body = `${pageHead('歷史與地圖', h.intro)}
 <section class="container narrow">
   <h2 class="section-title">大事記</h2>
-  <div class="timeline">${h.timeline.map((t) => `<div class="tl-item"><div class="tl-date">${esc(t.date)}</div><div class="tl-body"><h3>${esc(t.title)}</h3><p>${esc(t.text)}</p></div></div>`).join('')}</div>
+  <div class="timeline reveal-group">${h.timeline.map((t) => `<div class="tl-item"><div class="tl-date">${esc(t.date)}</div><div class="tl-body"><h3>${esc(t.title)}</h3><p>${esc(t.text)}</p></div></div>`).join('')}</div>
   <h2 class="section-title">疆域地圖</h2>
   ${hasMap ? '<img class="map" src="/img/map.png" alt="聯盟疆域地圖">' : `<div class="map-placeholder">${esc(h.mapNote)}</div>`}
 </section>`;
@@ -166,7 +171,7 @@ app.get('/join', (_req, res) => {
   const site = load('site.json');
   const body = `${pageHead('加入我們', '成為聯盟公民,與同志們一起建設國家')}
 <section class="container narrow">
-  <div class="steps">
+  <div class="steps reveal-group">
     <div class="step"><span>1</span><div><h3>加入 Discord 伺服器</h3><p>點擊下方按鈕取得邀請,進入聯盟官方伺服器。</p></div></div>
     <div class="step"><span>2</span><div><h3>閱讀憲法與規則</h3><p>了解聯盟的基本制度與社群行為準則。</p></div></div>
     <div class="step"><span>3</span><div><h3>完成公民登記</h3><p>依伺服器指引完成登記,取得公民身份。</p></div></div>
