@@ -3,12 +3,13 @@ const fs = require('fs');
 const path = require('path');
 const cookieParser = require('cookie-parser');
 const auth = require('./auth');
+const admin = require('./admin');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const DISCORD_INVITE = process.env.DISCORD_INVITE || 'https://discord.gg/your-invite-code';
 
-const load = (f) => JSON.parse(fs.readFileSync(path.join(__dirname, 'data', f), 'utf8'));
+const load = (f) => admin.loadContent(f);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const NAV = [
@@ -24,7 +25,7 @@ let CUR = null;
 function layout(site, active, title, body) {
   const u = CUR;
   const userBox = u
-    ? `<div class="userbox"><img src="${esc(auth.avatarUrl(u))}" alt=""><a href="/account">${esc(u.globalName || u.username)}</a>${u.isAdmin ? '<a class="admin-link" href="/admin">後台</a>' : ''}</div>`
+    ? `<div class="userbox"><img src="${esc(auth.avatarUrl(u))}" alt=""><a href="/account">${esc(u.globalName || u.username)}</a></div>`
     : `<a class="login-btn" href="/auth/discord">Discord 登入</a>`;
   const nav = NAV.map(([href, label]) =>
     `<a href="${href}" class="${href === active ? 'active' : ''}">${label}</a>`).join('');
@@ -49,7 +50,7 @@ function layout(site, active, title, body) {
   <div class="footer-star">☭</div>
   <p class="motto">${esc(site.motto)}</p>
   <p class="small">本站為 Discord 模擬國家的虛構設定,不代表任何現實政治立場。</p>
-  <p class="small">© ${new Date().getFullYear()} ${esc(site.name)}</p>
+  <p class="small">© ${new Date().getFullYear()} ${esc(site.name)} · <a href="/admin" rel="nofollow">管理</a></p>
 </footer>
 <script src="/js/main.js"></script>
 </body>
@@ -66,6 +67,7 @@ app.use((req, _res, next) => { CUR = req.user; next(); });
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 
 auth.mount(app);
+admin.mount(app);
 
 app.get('/healthz', (_req, res) => res.send('ok'));
 
@@ -192,7 +194,7 @@ app.get('/account', (req, res) => {
     </div>
   </div>
   <div class="actions">
-    ${u.isAdmin ? '<a class="btn btn-red" href="/admin">進入管理後台</a>' : ''}
+    
     <form method="post" action="/auth/logout"><button class="btn btn-outline-dark">登出</button></form>
     <form method="post" action="/auth/unbind" onsubmit="return confirm('確定要解除綁定並刪除資料嗎?')"><button class="btn btn-outline-dark">解除綁定</button></form>
   </div>
@@ -200,7 +202,7 @@ app.get('/account', (req, res) => {
   res.send(layout(site, '/account', '我的帳號', body));
 });
 
-app.get('/admin', auth.requireAdmin, (req, res) => {
+app.get('/admin/discord', auth.requireAdmin, (req, res) => {
   const site = load('site.json');
   const db = auth.readDb();
   const users = Object.values(db.users).sort((a, b) => b.lastLogin.localeCompare(a.lastLogin));

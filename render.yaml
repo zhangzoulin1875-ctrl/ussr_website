@@ -22,3 +22,5 @@ services:
         generateValue: true
       - key: ADMIN_DISCORD_IDS
         value: "1356068158435234022"
+      - key: DATA_DIR
+        value: /var/data
