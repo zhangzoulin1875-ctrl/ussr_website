@@ -73,6 +73,24 @@ auth.mount(app);
 admin.mount(app);
 
 
+
+// [暫時診斷] 測 Render 出口對各 AI 供應商的可達性(不帶金鑰,只看是否被地區/IP 封鎖);用完即刪
+app.get('/_diag/ai', async (_req, res) => {
+  const targets = [
+    ['groq models(無金鑰,預期401)', 'https://api.groq.com/openai/v1/models'],
+    ['openrouter models(公開)', 'https://openrouter.ai/api/v1/models'],
+    ['cloudflare ai(無金鑰,預期4xx)', 'https://api.cloudflare.com/client/v4/accounts/x/ai/run/@cf/meta/llama-3.1-8b-instruct'],
+    ['mistral(無金鑰,預期401)', 'https://api.mistral.ai/v1/models'],
+    ['gemini(對照,預期400地區)', 'https://generativelanguage.googleapis.com/v1beta/models?key=x'],
+  ];
+  const out = [];
+  for (const [name, url] of targets) {
+    const s = Date.now();
+    try { const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mozilla/5.0' } }); const t = (await r.text()).slice(0, 140).replace(/\s+/g, ' '); out.push({ name, status: r.status, ms: Date.now() - s, body: t }); }
+    catch (e) { out.push({ name, err: String(e.cause || e).slice(0, 120), ms: Date.now() - s }); }
+  }
+  res.json(out);
+});
 app.get('/healthz', (_req, res) => res.send('ok'));
 
 app.get('/', (_req, res) => {
