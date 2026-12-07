@@ -2,6 +2,8 @@
 // 所有設定與新功能一律使用斜線指令。/ai 僅限「機器人(Discord 應用程式)擁有者」。
 const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, MessageFlags } = require('discord.js');
 const db = require('./db');
+const security = require('./security');
+const { EmbedBuilder, PermissionsBitField } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
 // Gemini 呼叫一律走 Base44 中繼函式(Render 新加坡出口 IP 會被 Gemini 判為不支援地區)。金鑰只存在中繼端,Render 只持有中繼密鑰。
@@ -106,11 +108,60 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('model_list').setDescription('偵測可用的 Gemini 文字模型並實測是否能用'))
       .addSubcommand((s) => s.setName('model_set').setDescription('選擇書記處使用的 AI 模型')
         .addStringOption((o) => o.setName('model').setDescription('模型名稱(可輸入關鍵字搜尋)').setRequired(true).setAutocomplete(true))),
+    new SlashCommandBuilder().setName('security').setDescription('伺服器安全檢查(僅限伺服器管理員,結果只有你看得到)')
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
+      .addSubcommand((s) => s.setName('scan').setDescription('全面檢查 webhook、頻道與身分組權限、機器人權限與伺服器設定'))
+      .addSubcommand((s) => s.setName('webhooks').setDescription('只列出所有 webhook 與誰能管理它們'))
+      .addSubcommand((s) => s.setName('role').setDescription('查看某個身分組的危險權限與可管理的頻道')
+        .addRoleOption((o) => o.setName('role').setDescription('要檢查的身分組').setRequired(true))),
   ].map((c) => c.toJSON());
   try {
     await new REST({ version: '10' }).setToken(DISCORD_TOKEN).put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
     console.log('[Bot] 斜線指令已更新');
   } catch (e) { console.error('[Bot] 斜線指令更新失敗:', e.message); }
+}
+
+
+// ── 安全檢查 ──
+const SCAN_COOLDOWN = new Map();
+async function collectAudit(guild) {
+  const [roles, channels, webhooks] = await Promise.all([
+    guild.client.rest.get(`/guilds/${guild.id}/roles`),
+    guild.client.rest.get(`/guilds/${guild.id}/channels`),
+    guild.client.rest.get(`/guilds/${guild.id}/webhooks`),
+  ]);
+  const gj = await guild.client.rest.get(`/guilds/${guild.id}`);
+  // 解析頻道「個別成員」覆寫的成員名稱(只抓涉及的人,不拉全部成員)
+  const ids = new Set();
+  for (const c of channels) for (const o of c.permission_overwrites || []) if (o.type === 1) ids.add(o.id);
+  const memberNames = {};
+  await Promise.all([...ids].map(async (id) => {
+    try { const m = await guild.client.rest.get(`/guilds/${guild.id}/members/${id}`); memberNames[id] = `${(m.nick || (m.user && m.user.global_name) || (m.user && m.user.username) || '?').slice(0, 24)}@${m.user && m.user.username}`; }
+    catch { memberNames[id] = '已離開伺服器'; }
+  }));
+  return { guild: gj, roles, channels, webhooks, memberNames };
+}
+const cut = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+function findingsToEmbeds(findings, title) {
+  const cnt = { critical: 0, warn: 0, info: 0 };
+  findings.forEach((f) => { if (f.sev !== 'info' || f.items.length) cnt[f.sev]++; });
+  const head = new EmbedBuilder().setTitle(title).setColor(cnt.critical ? 0xd0021b : cnt.warn ? 0xf5a623 : 0x2e7d32)
+    .setDescription(`🔴 嚴重 **${cnt.critical}**　🟠 警示 **${cnt.warn}**　🟡 資訊 **${findings.filter((f) => f.sev === 'info').length}**\n只有你看得到這份報告。`);
+  const embeds = [head]; let cur = null, size = 0;
+  const flush = () => { if (cur && cur.data.fields && cur.data.fields.length) embeds.push(cur); cur = new EmbedBuilder().setColor(0x8b0000); size = 0; };
+  flush();
+  for (const f of findings) {
+    const body = [f.detail, ...f.items.slice(0, 10).map((x) => `• ${x}`), f.items.length > 10 ? `…共 ${f.items.length} 項` : ''].filter(Boolean).join('\n') || '無異常';
+    const field = { name: cut(`${security.EMOJI[f.sev]} ${f.title}`, 250), value: cut(body, 1020) };
+    if (cur.data.fields && (cur.data.fields.length >= 8 || size + field.name.length + field.value.length > 5000)) flush();
+    cur.addFields(field); size += field.name.length + field.value.length;
+  }
+  flush();
+  return embeds;
+}
+async function sendEmbeds(it, embeds) {
+  await it.editReply({ embeds: embeds.slice(0, 10) });   // 單則最多 10 個 embed
+  for (let i = 10; i < embeds.length; i += 10) await it.followUp({ embeds: embeds.slice(i, i + 10), flags: EPHEMERAL });
 }
 
 function startBot() {
@@ -131,6 +182,38 @@ function startBot() {
 
   client.on('interactionCreate', async (it) => {
     try {
+      if (it.isChatInputCommand() && it.commandName === 'security') {
+        // 權限:必須是伺服器管理員(以 Discord 傳來的成員權限為準;非本伺服器或私訊一律拒絕)
+        if (!it.inGuild() || it.guildId !== GUILD_ID || !it.memberPermissions || !it.memberPermissions.has(PermissionsBitField.Flags.Administrator)) {
+          return it.reply({ content: '此指令僅限伺服器管理員使用。', flags: EPHEMERAL });
+        }
+        const last = SCAN_COOLDOWN.get(it.user.id) || 0;
+        if (Date.now() - last < 15000) return it.reply({ content: '請稍候幾秒再執行(避免觸發 Discord 速率限制)。', flags: EPHEMERAL });
+        SCAN_COOLDOWN.set(it.user.id, Date.now());
+        await it.deferReply({ flags: EPHEMERAL });
+        const sub = it.options.getSubcommand();
+        const data = await collectAudit(it.guild);
+        const all = security.audit(data);
+        if (sub === 'scan') return sendEmbeds(it, findingsToEmbeds(all, '🛡 伺服器安全檢查報告'));
+        if (sub === 'webhooks') return sendEmbeds(it, findingsToEmbeds(all.filter((f) => /webhook/.test(f.id)), '🪝 Webhook 檢查'));
+        if (sub === 'role') {
+          const role = it.options.getRole('role');
+          const r = data.roles.find((x) => x.id === role.id);
+          const P = security.P, has = (p, f) => (BigInt(p) & f) === f;
+          const NAMES = { Administrator: '管理員', ManageGuild: '管理伺服器', ManageRoles: '管理身分組', ManageChannels: '管理頻道', ManageWebhooks: '管理 Webhook', BanMembers: '封鎖成員', KickMembers: '踢出成員', ManageMessages: '管理訊息', MentionEveryone: '@everyone', ModerateMembers: '禁言成員', ViewAuditLog: '查看稽核日誌', ManageNicknames: '管理暱稱', ManageGuildExpressions: '管理表情' };
+          const have = Object.keys(NAMES).filter((k) => has(r.permissions, P[k]));
+          const viewable = data.channels.filter((c) => c.type !== 4 && has(security.rolePermsInChannel(data.guild, data.roles, r, c), P.ViewChannel)).length;
+          const webhookCh = data.webhooks.filter((w) => { const c = data.channels.find((x) => x.id === w.channel_id); return c && has(security.rolePermsInChannel(data.guild, data.roles, r, c), P.ViewChannel | P.ManageWebhooks); });
+          const e = new EmbedBuilder().setColor(have.includes('Administrator') ? 0xd0021b : 0x8b0000).setTitle(`身分組檢查:${cut(r.name, 80)}`)
+            .addFields(
+              { name: '危險權限', value: have.length ? have.map((k) => NAMES[k]).join('、') : '無' },
+              { name: '類型', value: `${r.managed ? '機器人/整合' : '一般身分組'}${has(r.permissions, P.Administrator) ? ',**可繞過所有頻道權限**' : ''}`, inline: true },
+              { name: '可見頻道數', value: `${has(r.permissions, P.Administrator) ? '全部' : viewable} / ${data.channels.filter((c) => c.type !== 4).length}`, inline: true },
+              { name: '可管理其 webhook 的數量', value: `${webhookCh.length} 個(僅計算此身分組本身能看到並管理的)` },
+            );
+          return it.editReply({ embeds: [e] });
+        }
+      }
       if (it.isAutocomplete() && it.commandName === 'ai') {
         if (!AI_ENABLED) return it.respond([]); // 暫停時不打任何外部服務
         if (!(await isBotOwner(client, it.user.id))) return it.respond([]);
@@ -180,8 +263,10 @@ function startBot() {
       }
     } catch (e) {
       console.error('[Bot interaction]', e);
-      const m = { content: '指令執行失敗,請查看伺服器日誌。', flags: EPHEMERAL };
-      if (it.deferred || it.replied) it.editReply(m.content).catch(() => {}); else if (it.reply) it.reply(m).catch(() => {});
+      // 把可讀的原因回給執行者(只含錯誤類型與 Discord 錯誤碼/訊息,不含金鑰或網址)
+      const why = e && e.rawError ? `Discord ${e.status || ''} ${e.code || ''} ${String(e.rawError.message || '').slice(0, 120)}` : String((e && e.message) || e).replace(/https?:\/\/\S+/g, '[網址]').slice(0, 160);
+      const text = `指令執行失敗:${why}`;
+      if (it.deferred || it.replied) it.editReply({ content: text, embeds: [] }).catch(() => {}); else if (it.reply) it.reply({ content: text, flags: EPHEMERAL }).catch(() => {});
     }
   });
 
