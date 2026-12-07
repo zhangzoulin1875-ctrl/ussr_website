@@ -10,9 +10,11 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@google/generative-ai": "^0.24.1",
     "@napi-rs/canvas": "^1.2.1",
     "@neondatabase/serverless": "^1.2.2",
     "cookie-parser": "^1.4.7",
+    "discord.js": "^14.28.1",
     "express": "^4.19.2",
     "multer": "^2.5.0",
     "pg": "^8.23.1"

@@ -247,3 +247,7 @@ app.use((_req, res) => {
   app.listen(PORT, () => console.log(`USSR website running on port ${PORT} (storage: ${db.mode})`));
 })();
 process.on('SIGTERM', async () => { try { await db.flush(); } finally { process.exit(0); } });
+
+// 啟動 Discord Bot
+const { startBot } = require('./bot');
+startBot();
