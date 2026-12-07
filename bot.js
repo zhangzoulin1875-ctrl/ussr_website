@@ -66,7 +66,7 @@ async function probeModel(name) {
     const st = j.status;
     const note = st === 404 ? '已下架/不開放' : st === 429 ? '額度為 0 或已滿' : st === 503 ? '暫時過載' : j.message === 'empty_response' ? '回應為空' : `錯誤 ${st || ''}`;
     return { ok: false, ms: Date.now() - t, note };
-  } catch (e) { return { ok: false, ms: Date.now() - t, note: e.message }; }
+  } catch (e) { return { ok: false, ms: Date.now() - t, note: e.status === 'network' ? '逾時無回應(多半過載)' : e.status === 'badkey' ? '中繼密鑰不符' : e.message }; }
 }
 const PERSONA = `你是蘇聯模擬國家 Discord 伺服器(CCCP official)的書記處 AI 官員。
 說話風格:帶有蘇聯官方宣傳與官僚語氣,使用繁體中文,稱呼對方為「同志」或「公民」。
