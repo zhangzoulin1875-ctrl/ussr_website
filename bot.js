@@ -1,9 +1,11 @@
-const { Client, GatewayIntentBits, Partials, PermissionsBitField } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, PermissionsBitField, REST, Routes, SlashCommandBuilder } = require('discord.js');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const db = require('./db');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1578917087198580798';
+const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
 
 const cooldowns = new Map();
 
@@ -18,6 +20,48 @@ async function getAvailableModels() {
   } catch (e) {
     console.error('Fetch models error:', e);
     return [];
+  }
+}
+
+async function registerCommands() {
+  const commands = [
+    new SlashCommandBuilder()
+      .setName('ai')
+      .setDescription('中央書記處 AI 管理指令 (限管理員)')
+      .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
+      .addSubcommand(subcommand =>
+        subcommand
+          .setName('status')
+          .setDescription('查看目前書記處正在使用的 AI 模型')
+      )
+      .addSubcommand(subcommand =>
+        subcommand
+          .setName('model_list')
+          .setDescription('自動偵測並列出所有可用的 Gemini 模型')
+      )
+      .addSubcommand(subcommand =>
+        subcommand
+          .setName('model_set')
+          .setDescription('設定書記處要使用的 AI 模型')
+          .addStringOption(option =>
+            option.setName('model_name')
+              .setDescription('目標模型的名稱 (例如 gemini-1.5-pro)')
+              .setRequired(true)
+          )
+      )
+  ].map(command => command.toJSON());
+
+  const rest = new REST({ version: '10' }).setToken(DISCORD_TOKEN);
+
+  try {
+    console.log('[Bot] 開始更新伺服器斜線指令 (Slash Commands)...');
+    await rest.put(
+      Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+      { body: commands },
+    );
+    console.log('[Bot] 伺服器斜線指令更新成功！');
+  } catch (error) {
+    console.error('[Bot] 斜線指令更新失敗:', error);
   }
 }
 
@@ -37,51 +81,53 @@ function startBot() {
 
   const genAI = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
 
-  client.on('ready', () => {
+  client.on('ready', async () => {
     console.log(`[Bot] 已登入為 ${client.user.tag}，AI 模組: ${genAI ? '啟用' : '停用 (缺 GEMINI_API_KEY)'}`);
+    await registerCommands();
+  });
+
+  client.on('interactionCreate', async interaction => {
+    if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === 'ai') {
+      const isAdmin = interaction.member && interaction.member.permissions.has(PermissionsBitField.Flags.Administrator);
+      if (!isAdmin) {
+        return interaction.reply({ content: '同志，你沒有足夠的權限修改中央書記處的機密設定。', ephemeral: true });
+      }
+
+      let config = db.getEdited('bot_config.json') || { model: 'gemini-1.5-flash' };
+      const subCmd = interaction.options.getSubcommand();
+
+      if (subCmd === 'status') {
+        return interaction.reply(`目前的書記處 AI 模型為：\`${config.model}\``);
+      } 
+      else if (subCmd === 'model_list') {
+        await interaction.deferReply();
+        const models = await getAvailableModels();
+        if (models.length === 0) return interaction.editReply('無法獲取模型列表，可能是金鑰無效或 API 連線異常。');
+        return interaction.editReply(`**可用的 AI 模型列表：**\n` + models.map(m => `- \`${m}\``).join('\n') + `\n\n使用 \`/ai model_set <名稱>\` 來切換模型。`);
+      }
+      else if (subCmd === 'model_set') {
+        const targetModel = interaction.options.getString('model_name');
+        config.model = targetModel;
+        await db.saveContent('bot_config.json', config);
+        return interaction.reply(`已將書記處 AI 模型設定為：\`${targetModel}\`。新的指示將在下次對話生效。`);
+      }
+    }
   });
 
   client.on('messageCreate', async (message) => {
+    // 忽略機器人自己的訊息或其他機器人
     if (message.author.bot) return;
 
-    // AI 設定指令 (限管理員)
-    if (message.content.startsWith('!ai ')) {
-      const isAdmin = message.member && message.member.permissions.has(PermissionsBitField.Flags.Administrator);
-      if (!isAdmin) {
-        return message.reply('同志，你沒有足夠的權限修改中央書記處的機密設定。');
-      }
-
-      const args = message.content.slice(4).trim().split(/\s+/);
-      const subCmd = args[0]?.toLowerCase();
-
-      let config = db.getEdited('bot_config.json') || { model: 'gemini-1.5-flash' };
-
-      if (subCmd === 'status') {
-        return message.reply(`目前的書記處 AI 模型為：\`${config.model}\``);
-      } 
-      else if (subCmd === 'model' && args[1] === 'list') {
-        await message.channel.sendTyping();
-        const models = await getAvailableModels();
-        if (models.length === 0) return message.reply('無法獲取模型列表。');
-        return message.reply(`**可用的 AI 模型列表：**\n` + models.map(m => `- \`${m}\``).join('\n') + `\n\n使用 \`!ai model set <名稱>\` 來切換模型。`);
-      }
-      else if (subCmd === 'model' && args[1] === 'set' && args[2]) {
-        const targetModel = args[2];
-        config.model = targetModel;
-        await db.saveContent('bot_config.json', config);
-        return message.reply(`已將書記處 AI 模型設定為：\`${targetModel}\`。新的指示將在下次對話生效。`);
-      }
-      else {
-        return message.reply(`**中央書記處 AI 設定指令：**\n- \`!ai status\`：查看當前使用模型\n- \`!ai model list\`：自動偵測並列出可用模型\n- \`!ai model set <名稱>\`：設定使用的模型`);
-      }
-    }
-
+    // 只有在被直接提及時才回應
     if (!message.mentions.has(client.user)) return;
 
     if (!genAI) {
       return message.reply('中央書記處系統異常：未設定 AI 授權金鑰。');
     }
 
+    // 簡單的限流：每個使用者冷卻 10 秒
     const now = Date.now();
     const lastTime = cooldowns.get(message.author.id) || 0;
     if (now - lastTime < 10000) {
@@ -90,7 +136,10 @@ function startBot() {
     cooldowns.set(message.author.id, now);
 
     try {
+      // 顯示正在輸入
       await message.channel.sendTyping();
+
+      // 清理訊息，把 mention 的部分移除
       const content = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim() || '你好';
       
       const config = db.getEdited('bot_config.json') || { model: 'gemini-1.5-flash' };
