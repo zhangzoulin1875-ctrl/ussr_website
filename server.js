@@ -72,6 +72,17 @@ app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
 auth.mount(app);
 admin.mount(app);
 
+
+// [暫時診斷] 測 Render 出口對 Gemini 的狀態與實際例外;只回傳狀態,不含金鑰;用完即刪
+app.get('/_diag/gemini', async (_req, res) => {
+  const out = { has_key: !!process.env.GEMINI_API_KEY, key_len: (process.env.GEMINI_API_KEY || '').length, node: process.version, tests: [] };
+  const t = async (name, fn) => { const s = Date.now(); try { out.tests.push({ name, ok: true, ms: Date.now() - s, info: await fn() }); } catch (e) { out.tests.push({ name, ok: false, ms: Date.now() - s, err: String(e && e.stack || e).slice(0, 400), cause: String(e && e.cause || '').slice(0, 200) }); } };
+  const k = process.env.GEMINI_API_KEY;
+  await t('list models pageSize=1000', async () => { const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=' + k, { signal: AbortSignal.timeout(20000) }); const j = await r.json(); return { status: r.status, n: (j.models || []).length, err: j.error && j.error.message }; });
+  await t('probe gemini-3.1-flash-lite', async () => { const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=' + k, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: '你好' }] }], generationConfig: { maxOutputTokens: 50 } }), signal: AbortSignal.timeout(20000) }); const j = await r.json(); return { status: r.status, err: j.error && j.error.message }; });
+  await t('discord application fetch', async () => { const r = await fetch('https://discord.com/api/v10/oauth2/applications/@me', { headers: { Authorization: 'Bot ' + process.env.DISCORD_BOT_TOKEN, 'User-Agent': 'DiscordBot (https://cccp-website.onrender.com, 1.0)' }, signal: AbortSignal.timeout(15000) }); const j = await r.json(); return { status: r.status, owner: j.owner && j.owner.id }; });
+  res.json(out);
+});
 app.get('/healthz', (_req, res) => res.send('ok'));
 
 app.get('/', (_req, res) => {
