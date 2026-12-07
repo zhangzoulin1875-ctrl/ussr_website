@@ -4,10 +4,11 @@ const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, MessageFla
 const db = require('./db');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+// Gemini 呼叫一律走 Base44 中繼函式(Render 新加坡出口 IP 會被 Gemini 判為不支援地區)。金鑰只存在中繼端,Render 只持有中繼密鑰。
+const RELAY_URL = process.env.GEMINI_RELAY_URL || 'https://base44.app/api/apps/6b149c04f4ecccdf709fb454/functions/geminiRelay';
+const RELAY_KEY = process.env.GEMINI_RELAY_KEY || '';
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1578917087198580798';
 const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
-const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
 const CONFIG_KEY = 'bot_config.json';
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -38,63 +39,54 @@ async function isBotOwner(client, userId) {
   catch (e) { console.error('[Bot] 取得擁有者失敗,一律拒絕:', e.message); return false; }
 }
 
-// ── Gemini ──
-async function gemini(path, { method = 'GET', body } = {}) {
-  const r = await fetch(`${GEMINI}/${path}${path.includes('?') ? '&' : '?'}key=${GEMINI_API_KEY}`, {
-    method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(45000),
-  });
-  const text = await r.text(); let j; try { j = JSON.parse(text); } catch { j = {}; }
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || text.slice(0, 200)); e.status = r.status; throw e; }
+// ── Gemini(經中繼)──
+async function relay(payload, timeoutMs = 50000) {
+  if (!RELAY_KEY) { const e = new Error('未設定 GEMINI_RELAY_KEY'); e.status = 'norelay'; throw e; }
+  let r;
+  try {
+    r = await fetch(RELAY_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Bot-Key': RELAY_KEY }, body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) { const x = new Error('中繼連線失敗:' + e.message); x.status = 'network'; throw x; }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { const e = new Error('中繼密鑰不符'); e.status = 'badkey'; throw e; }
+  if (!r.ok) { const e = new Error(j.error || `中繼錯誤 ${r.status}`); e.status = 'relay' + r.status; throw e; }
   return j;
 }
-const NON_TEXT = /(tts|image|embedding|transcribe|lyria|robotics|computer-use|antigravity|deep-research|aqa|veo|imagen|live|audio|omni|nano-banana|customtools)/;
-// 取完整模型清單(含分頁),只留可文字生成者
+// 取模型清單(文字模型)
 async function listTextModels() {
-  const out = []; let tok = '';
-  for (let i = 0; i < 10; i++) {
-    const d = await gemini(`models?pageSize=1000${tok ? `&pageToken=${tok}` : ''}`);
-    out.push(...(d.models || [])); tok = d.nextPageToken || ''; if (!tok) break;
-  }
-  return out.filter((m) => (m.supportedGenerationMethods || []).includes('generateContent') && !NON_TEXT.test(m.name))
-    .map((m) => m.name.replace('models/', '')).sort();
+  const j = await relay({ action: 'list' });
+  if (!j.ok) { const e = new Error(j.message || 'list failed'); e.status = j.status; throw e; }
+  return j.models;
 }
 // 實測呼叫一次,回傳 { ok, ms, note }
 async function probeModel(name) {
   const t = Date.now();
   try {
-    const d = await gemini(`models/${name}:generateContent`, { method: 'POST', body: {
-      contents: [{ parts: [{ text: '你好' }] }], generationConfig: { maxOutputTokens: 200 } } });
-    const parts = (d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
-    if (!parts.length) return { ok: false, ms: Date.now() - t, note: '回應為空' };
-    return { ok: true, ms: Date.now() - t };
-  } catch (e) {
-    const note = e.status === 404 ? '已下架/不開放' : e.status === 429 ? '額度為 0 或已滿' : e.status === 503 ? '暫時過載' : `錯誤 ${e.status || ''}`;
+    const j = await relay({ action: 'probe', model: name }, 20000);
+    if (j.ok) return { ok: true, ms: Date.now() - t };
+    const st = j.status;
+    const note = st === 404 ? '已下架/不開放' : st === 429 ? '額度為 0 或已滿' : st === 503 ? '暫時過載' : j.message === 'empty_response' ? '回應為空' : `錯誤 ${st || ''}`;
     return { ok: false, ms: Date.now() - t, note };
-  }
+  } catch (e) { return { ok: false, ms: Date.now() - t, note: e.message }; }
 }
-// 一次對話:Gemma 不支援 systemInstruction,改併入內容;503 重試一次
 const PERSONA = `你是蘇聯模擬國家 Discord 伺服器(CCCP official)的書記處 AI 官員。
 說話風格:帶有蘇聯官方宣傳與官僚語氣,使用繁體中文,稱呼對方為「同志」或「公民」。
 職責:協助解答問題、發布官腔聲明或進行角色扮演。保持冷靜、威嚴且具服從性。不可承認自己是 AI 程式,你就是聯盟的公務員。回答簡潔,不超過 600 字。`;
 async function chat(model, userText) {
-  const isGemma = /^gemma/.test(model);
-  const body = { generationConfig: { maxOutputTokens: 1200 } };
-  if (isGemma) body.contents = [{ role: 'user', parts: [{ text: `${PERSONA}\n\n使用者訊息:${userText}` }] }];
-  else { body.systemInstruction = { parts: [{ text: PERSONA }] }; body.contents = [{ role: 'user', parts: [{ text: userText }] }]; }
   let lastErr;
   for (let i = 0; i < 2; i++) {
     try {
-      const d = await gemini(`models/${model}:generateContent`, { method: 'POST', body });
-      if (d.promptFeedback && d.promptFeedback.blockReason) return { text: '該來信內容未通過審查,書記處拒絕處理。' };
-      const parts = (d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
-      const text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
-      return { text: text || '(書記處沉默不語)' };
+      const j = await relay({ action: 'chat', model, text: userText, persona: PERSONA });
+      if (!j.ok) { const e = new Error(j.message || 'gemini error'); e.status = j.status; throw e; }
+      if (j.blocked) return { text: '該來信內容未通過審查,書記處拒絕處理。' };
+      return { text: j.text || '(書記處沉默不語)' };
     } catch (e) { lastErr = e; if (e.status !== 503 && e.status !== 500) break; await sleep(1500); }
   }
   throw lastErr;
 }
 function friendlyError(e, model) {
+  if (e.status === 'norelay') return '尚未設定 AI 中繼密鑰(GEMINI_RELAY_KEY),請管理員到主機環境變數設定。';
+  if (e.status === 'badkey') return 'AI 中繼密鑰不符,請確認主機的 GEMINI_RELAY_KEY 與中繼端一致。';
+  if (e.status === 'network' || String(e.status).startsWith('relay')) return 'AI 中繼暫時無法連線,請稍後再試。';
   if (e.status === 404) return `模型 \`${model}\` 不存在或已下架。擁有者可用 \`/ai model_list\` 查看可用模型。`;
   if (e.status === 429) return `模型 \`${model}\` 的免費額度已用盡,請稍後再試或改用其他模型。`;
   if (e.status === 503) return `模型 \`${model}\` 目前過載,請稍後再試。`;
@@ -130,7 +122,7 @@ function startBot() {
   };
 
   client.once('clientReady', async () => {
-    console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${GEMINI_API_KEY ? '啟用' : '停用(缺 GEMINI_API_KEY)'}`);
+    console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${RELAY_KEY ? '啟用(經中繼)' : '停用(缺 GEMINI_RELAY_KEY)'}`);
     await registerCommands();
   });
 
@@ -148,7 +140,7 @@ function startBot() {
       if (!(await isBotOwner(client, it.user.id))) {
         return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
       }
-      if (!GEMINI_API_KEY) return it.reply({ content: '尚未設定 GEMINI_API_KEY。', flags: EPHEMERAL });
+      if (!RELAY_KEY) return it.reply({ content: '尚未設定 GEMINI_RELAY_KEY(AI 中繼密鑰)。', flags: EPHEMERAL });
       const sub = it.options.getSubcommand();
 
       if (sub === 'status') {
@@ -159,8 +151,8 @@ function startBot() {
         const models = await listTextModels();
         if (!models.length) return it.editReply('取不到模型清單(金鑰無效或 Gemini API 異常)。');
         const results = [];
-        for (let i = 0; i < models.length; i += 4) { // 每批 4 個並行實測,避免過久與觸發限流
-          results.push(...await Promise.all(models.slice(i, i + 4).map(async (m) => [m, await probeModel(m)])));
+        for (let i = 0; i < models.length; i += 7) { // 每批 7 個並行實測
+          results.push(...await Promise.all(models.slice(i, i + 7).map(async (m) => [m, await probeModel(m)])));
         }
         const cur = getConfig().model;
         const ok = results.filter(([, r]) => r.ok), bad = results.filter(([, r]) => !r.ok);
@@ -188,7 +180,7 @@ function startBot() {
 
   client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
-    if (!GEMINI_API_KEY) return message.reply('中央書記處系統異常:未設定 AI 授權金鑰。');
+    if (!RELAY_KEY) return message.reply('中央書記處系統異常:未設定 AI 中繼密鑰。');
     const now = Date.now();
     if (now - (cooldowns.get(message.author.id) || 0) < 10000) return message.reply('同志,你的請求過於頻繁,請稍後再向書記處遞交報告。');
     cooldowns.set(message.author.id, now);
