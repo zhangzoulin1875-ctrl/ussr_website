@@ -7,6 +7,9 @@ const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
 // Gemini 呼叫一律走 Base44 中繼函式(Render 新加坡出口 IP 會被 Gemini 判為不支援地區)。金鑰只存在中繼端,Render 只持有中繼密鑰。
 const RELAY_URL = process.env.GEMINI_RELAY_URL || 'https://base44.app/api/apps/6b149c04f4ecccdf709fb454/functions/geminiRelay';
 const RELAY_KEY = process.env.GEMINI_RELAY_KEY || '';
+// AI 總開關:預設「關閉」。目前 Render 出口 IP 被 Gemini 擋、Base44 中繼又會消耗整合額度,所以暫停。
+// 日後找到免費且可行的出口後,在主機環境變數設 AI_ENABLED=1 即可恢復(程式不用改)。
+const AI_ENABLED = process.env.AI_ENABLED === '1';
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1578917087198580798';
 const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
@@ -122,13 +125,14 @@ function startBot() {
   };
 
   client.once('clientReady', async () => {
-    console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${RELAY_KEY ? '啟用(經中繼)' : '停用(缺 GEMINI_RELAY_KEY)'}`);
+    console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_RELAY_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
     await registerCommands();
   });
 
   client.on('interactionCreate', async (it) => {
     try {
       if (it.isAutocomplete() && it.commandName === 'ai') {
+        if (!AI_ENABLED) return it.respond([]); // 暫停時不打任何外部服務
         if (!(await isBotOwner(client, it.user.id))) return it.respond([]);
         const q = String(it.options.getFocused() || '').toLowerCase();
         let list = []; try { list = await cachedModels(); } catch {}
@@ -140,11 +144,14 @@ function startBot() {
       if (!(await isBotOwner(client, it.user.id))) {
         return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
       }
-      if (!RELAY_KEY) return it.reply({ content: '尚未設定 GEMINI_RELAY_KEY(AI 中繼密鑰)。', flags: EPHEMERAL });
       const sub = it.options.getSubcommand();
+      if (!AI_ENABLED && sub !== 'status') {
+        return it.reply({ content: '書記處 AI 目前**暫停中**:Render 主機的出口 IP 被 Gemini 拒絕(User location is not supported),且經 Base44 中繼會消耗整合額度。找到免費可行的出口後,在主機環境變數設 `AI_ENABLED=1` 即可恢復。', flags: EPHEMERAL });
+      }
+      if (AI_ENABLED && !RELAY_KEY) return it.reply({ content: '尚未設定 GEMINI_RELAY_KEY(AI 中繼密鑰)。', flags: EPHEMERAL });
 
       if (sub === 'status') {
-        return it.reply({ content: `目前模型:\`${getConfig().model}\`\n預設模型:\`${DEFAULT_MODEL}\``, flags: EPHEMERAL });
+        return it.reply({ content: `AI 狀態:${AI_ENABLED ? '**啟用**' : '**暫停中**(未設 AI_ENABLED=1;Gemini 擋 Render 出口 IP)'}\n目前模型:\`${getConfig().model}\`\n預設模型:\`${DEFAULT_MODEL}\``, flags: EPHEMERAL });
       }
       if (sub === 'model_list') {
         await it.deferReply({ flags: EPHEMERAL });
@@ -180,6 +187,7 @@ function startBot() {
 
   client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
+    if (!AI_ENABLED) return; // AI 暫停:保持安靜,不回覆也不呼叫外部服務
     if (!RELAY_KEY) return message.reply('中央書記處系統異常:未設定 AI 中繼密鑰。');
     const now = Date.now();
     if (now - (cooldowns.get(message.author.id) || 0) < 10000) return message.reply('同志,你的請求過於頻繁,請稍後再向書記處遞交報告。');
