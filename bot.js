@@ -111,10 +111,13 @@ async function registerCommands() {
         .addStringOption((o) => o.setName('model').setDescription('模型名稱(可輸入關鍵字搜尋)').setRequired(true).setAutocomplete(true))),
     new SlashCommandBuilder().setName('security').setDescription('伺服器安全檢查(僅限機器人擁有者,結果只有你看得到)')
       .setDMPermission(false)
-      .addSubcommand((s) => s.setName('scan').setDescription('全面檢查 webhook、頻道與身分組權限、機器人權限與伺服器設定'))
-      .addSubcommand((s) => s.setName('webhooks').setDescription('只列出所有 webhook 與誰能管理它們'))
+      .addSubcommand((s) => s.setName('scan').setDescription('全面檢查 webhook、頻道與身分組權限、機器人權限與伺服器設定')
+        .addBooleanOption((o) => o.setName('public').setDescription('是否公開顯示在頻道(預設否,只有你看得到)')))
+      .addSubcommand((s) => s.setName('webhooks').setDescription('只列出所有 webhook 與誰能管理它們')
+        .addBooleanOption((o) => o.setName('public').setDescription('是否公開顯示在頻道(預設否,只有你看得到)')))
       .addSubcommand((s) => s.setName('role').setDescription('查看某個身分組的危險權限與可管理的頻道')
-        .addRoleOption((o) => o.setName('role').setDescription('要檢查的身分組').setRequired(true))),
+        .addRoleOption((o) => o.setName('role').setDescription('要檢查的身分組').setRequired(true))
+        .addBooleanOption((o) => o.setName('public').setDescription('是否公開顯示在頻道(預設否,只有你看得到)'))),
   ].map((c) => c.toJSON());
   try {
     await new REST({ version: '10' }).setToken(DISCORD_TOKEN).put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
@@ -143,11 +146,11 @@ async function collectAudit(guild) {
   return { guild: gj, roles, channels, webhooks, memberNames };
 }
 const cut = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
-function findingsToEmbeds(findings, title) {
+function findingsToEmbeds(findings, title, note = '只有你看得到這份報告。') {
   const cnt = { critical: 0, warn: 0, info: 0 };
   findings.forEach((f) => { if (f.sev !== 'info' || f.items.length) cnt[f.sev]++; });
   const head = new EmbedBuilder().setTitle(title).setColor(cnt.critical ? 0xd0021b : cnt.warn ? 0xf5a623 : 0x2e7d32)
-    .setDescription(`🔴 嚴重 **${cnt.critical}**　🟠 警示 **${cnt.warn}**　🟡 資訊 **${findings.filter((f) => f.sev === 'info').length}**\n只有你看得到這份報告。`);
+    .setDescription(`🔴 嚴重 **${cnt.critical}**　🟠 警示 **${cnt.warn}**　🟡 資訊 **${findings.filter((f) => f.sev === 'info').length}**\n${note}`);
   const embeds = [head]; let cur = null, size = 0;
   const flush = () => { if (cur && cur.data.fields && cur.data.fields.length) embeds.push(cur); cur = new EmbedBuilder().setColor(0x8b0000); size = 0; };
   flush();
@@ -160,9 +163,9 @@ function findingsToEmbeds(findings, title) {
   flush();
   return embeds;
 }
-async function sendEmbeds(it, embeds) {
+async function sendEmbeds(it, embeds, isPublic = false) {
   await it.editReply({ embeds: embeds.slice(0, 10) });   // 單則最多 10 個 embed
-  for (let i = 10; i < embeds.length; i += 10) await it.followUp({ embeds: embeds.slice(i, i + 10), flags: EPHEMERAL });
+  for (let i = 10; i < embeds.length; i += 10) await it.followUp({ embeds: embeds.slice(i, i + 10), ...(isPublic ? {} : { flags: EPHEMERAL }) });
 }
 
 function startBot() {
@@ -191,12 +194,16 @@ function startBot() {
         const last = SCAN_COOLDOWN.get(it.user.id) || 0;
         if (Date.now() - last < 15000) return it.reply({ content: '請稍候幾秒再執行(避免觸發 Discord 速率限制)。', flags: EPHEMERAL });
         SCAN_COOLDOWN.set(it.user.id, Date.now());
-        await it.deferReply({ flags: EPHEMERAL });
+        const isPublic = it.options.getBoolean('public') === true;
+        await it.deferReply(isPublic ? {} : { flags: EPHEMERAL });
         const sub = it.options.getSubcommand();
         const data = await collectAudit(it.guild);
+        // 公開時:不洩漏個別成員帳號(後門的具體位置),其餘照常
+        if (isPublic) data.memberNames = Object.fromEntries(Object.keys(data.memberNames).map((id) => [id, null])); // null = 連帳號與 ID 都不顯示
         const all = security.audit(data);
-        if (sub === 'scan') return sendEmbeds(it, findingsToEmbeds(all, '🛡 伺服器安全檢查報告'));
-        if (sub === 'webhooks') return sendEmbeds(it, findingsToEmbeds(all.filter((f) => /webhook/.test(f.id)), '🪝 Webhook 檢查'));
+        const note = isPublic ? '⚠ 此報告為公開顯示,頻道內所有人都看得到。' : '只有你看得到這份報告。';
+        if (sub === 'scan') return sendEmbeds(it, findingsToEmbeds(all, '🛡 伺服器安全檢查報告', note), isPublic);
+        if (sub === 'webhooks') return sendEmbeds(it, findingsToEmbeds(all.filter((f) => /webhook/.test(f.id)), '🪝 Webhook 檢查', note), isPublic);
         if (sub === 'role') {
           const role = it.options.getRole('role');
           const r = data.roles.find((x) => x.id === role.id);
@@ -267,7 +274,12 @@ function startBot() {
       // 把可讀的原因回給執行者(只含錯誤類型與 Discord 錯誤碼/訊息,不含金鑰或網址)
       const why = e && e.rawError ? `Discord ${e.status || ''} ${e.code || ''} ${String(e.rawError.message || '').slice(0, 120)}` : String((e && e.message) || e).replace(/https?:\/\/\S+/g, '[網址]').slice(0, 160);
       const text = `指令執行失敗:${why}`;
-      if (it.deferred || it.replied) it.editReply({ content: text, embeds: [] }).catch(() => {}); else if (it.reply) it.reply({ content: text, flags: EPHEMERAL }).catch(() => {});
+      // 若此互動是「公開」模式,公開訊息只寫簡短失敗,詳細原因另用只有執行者看得到的訊息送出
+      const wasPublic = !!(it.deferred && it.options && it.options.getBoolean && it.options.getBoolean('public') === true);
+      if (wasPublic) {
+        it.editReply({ content: '安全檢查執行失敗。', embeds: [] }).catch(() => {});
+        if (it.followUp) it.followUp({ content: text, flags: EPHEMERAL }).catch(() => {});
+      } else if (it.deferred || it.replied) it.editReply({ content: text, embeds: [] }).catch(() => {}); else if (it.reply) it.reply({ content: text, flags: EPHEMERAL }).catch(() => {});
     }
   });
 
