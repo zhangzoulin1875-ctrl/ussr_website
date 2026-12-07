@@ -103,7 +103,8 @@ function friendlyError(e, model) {
 async function registerCommands() {
   const commands = [
     new SlashCommandBuilder().setName('ai').setDescription('書記處 AI 設定(僅限機器人擁有者)')
-      .setDefaultMemberPermissions('0') // 預設對所有人隱藏;實際執行仍會再驗擁有者
+      // 入口對所有人開放(設為 '0' 會連機器人擁有者自己都看不到);實際執行時一律驗證「機器人擁有者」,其他人只會收到拒絕訊息
+      .setDMPermission(false)
       .addSubcommand((s) => s.setName('status').setDescription('查看目前使用的 AI 模型'))
       .addSubcommand((s) => s.setName('model_list').setDescription('偵測可用的 Gemini 文字模型並實測是否能用'))
       .addSubcommand((s) => s.setName('model_set').setDescription('選擇書記處使用的 AI 模型')
