@@ -74,6 +74,22 @@ admin.mount(app);
 
 
 
+
+// [暫時診斷] 用真金鑰測 Render 出口以不同 IP 協定打 Gemini 的結果(只回狀態,不含金鑰);用完即刪
+app.get('/_diag/net', async (_req, res) => {
+  const https = require('https'); const k = process.env.GEMINI_API_KEY || '';
+  const call = (family) => new Promise((resolve) => {
+    const s = Date.now();
+    const rq = https.request({ host: 'generativelanguage.googleapis.com', path: '/v1beta/models/gemini-3.1-flash-lite:generateContent?key=' + k, method: 'POST', family, headers: { 'Content-Type': 'application/json' }, timeout: 15000 }, (r) => {
+      let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => { let m = ''; try { m = JSON.parse(b).error.message; } catch {} resolve({ family, status: r.statusCode, ms: Date.now() - s, msg: m.slice(0, 80), localAddr: rq.socket && rq.socket.localAddress, remote: rq.socket && rq.socket.remoteAddress }); });
+    });
+    rq.on('error', (e) => resolve({ family, err: String(e.code || e.message).slice(0, 80), ms: Date.now() - s }));
+    rq.on('timeout', () => { rq.destroy(); });
+    rq.end(JSON.stringify({ contents: [{ parts: [{ text: 'hi' }] }], generationConfig: { maxOutputTokens: 20 } }));
+  });
+  const ip = async (u) => { try { return (await (await fetch(u, { signal: AbortSignal.timeout(8000) })).text()).trim().slice(0, 60); } catch (e) { return 'ERR ' + String(e.cause && e.cause.code || e.message); } };
+  res.json({ node: process.version, has_key: !!k, egress_v4: await ip('https://api4.ipify.org'), egress_v6: await ip('https://api6.ipify.org'), auto: await call(0), v4: await call(4), v6: await call(6) });
+});
 app.get('/healthz', (_req, res) => res.send('ok'));
 
 app.get('/', (_req, res) => {
