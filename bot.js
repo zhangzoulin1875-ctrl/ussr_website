@@ -109,8 +109,8 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('model_list').setDescription('偵測可用的 Gemini 文字模型並實測是否能用'))
       .addSubcommand((s) => s.setName('model_set').setDescription('選擇書記處使用的 AI 模型')
         .addStringOption((o) => o.setName('model').setDescription('模型名稱(可輸入關鍵字搜尋)').setRequired(true).setAutocomplete(true))),
-    new SlashCommandBuilder().setName('security').setDescription('伺服器安全檢查(僅限伺服器管理員,結果只有你看得到)')
-      .setDefaultMemberPermissions(PermissionsBitField.Flags.Administrator)
+    new SlashCommandBuilder().setName('security').setDescription('伺服器安全檢查(僅限機器人擁有者,結果只有你看得到)')
+      .setDMPermission(false)
       .addSubcommand((s) => s.setName('scan').setDescription('全面檢查 webhook、頻道與身分組權限、機器人權限與伺服器設定'))
       .addSubcommand((s) => s.setName('webhooks').setDescription('只列出所有 webhook 與誰能管理它們'))
       .addSubcommand((s) => s.setName('role').setDescription('查看某個身分組的危險權限與可管理的頻道')
@@ -184,9 +184,9 @@ function startBot() {
   client.on('interactionCreate', async (it) => {
     try {
       if (it.isChatInputCommand() && it.commandName === 'security') {
-        // 權限:必須是伺服器管理員(以 Discord 傳來的成員權限為準;非本伺服器或私訊一律拒絕)
-        if (!it.inGuild() || it.guildId !== GUILD_ID || !it.memberPermissions || !it.memberPermissions.has(PermissionsBitField.Flags.Administrator)) {
-          return it.reply({ content: '此指令僅限伺服器管理員使用。', flags: EPHEMERAL });
+        // 權限:僅機器人(應用程式)擁有者;且只能在本伺服器使用(私訊或其他伺服器一律拒絕)
+        if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
+          return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
         }
         const last = SCAN_COOLDOWN.get(it.user.id) || 0;
         if (Date.now() - last < 15000) return it.reply({ content: '請稍候幾秒再執行(避免觸發 Discord 速率限制)。', flags: EPHEMERAL });
