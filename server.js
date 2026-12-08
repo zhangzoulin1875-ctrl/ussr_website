@@ -75,7 +75,12 @@ admin.mount(app);
 
 
 
-app.get('/healthz', (_req, res) => res.send('ok'));
+app.get('/healthz', (_req, res) => res.send('ok'));   // 輕量:不查資料庫,保活與外部監控都打這個
+// 保活狀態(公開,只回最少資訊:不含網址與錯誤內容)
+app.get('/healthz/keepalive', (_req, res) => {
+  const k = require('./keepalive').state; const ago = (t) => (t ? Math.round((Date.now() - t) / 60000) : null);
+  res.json({ enabled: k.enabled, ok: k.ok, fail: k.fail, last_ok_minutes_ago: ago(k.lastOk), uptime_minutes: Math.round(process.uptime() / 60) });
+});
 
 app.get('/', (_req, res) => {
   const site = load('site.json');
@@ -254,3 +259,4 @@ process.on('SIGTERM', async () => { try { await db.flush(); } finally { process.
 // 啟動 Discord Bot
 const { startBot } = require('./bot');
 startBot();
+require('./keepalive').start();
