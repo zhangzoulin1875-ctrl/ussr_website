@@ -3,7 +3,8 @@
 const { Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, MessageFlags } = require('discord.js');
 const db = require('./db');
 const security = require('./security');
-const { EmbedBuilder, PermissionsBitField } = require('discord.js');
+const entry = require('./entry');
+const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
 // Gemini 呼叫一律走 Base44 中繼函式(Render 新加坡出口 IP 會被 Gemini 判為不支援地區)。金鑰只存在中繼端,Render 只持有中繼密鑰。
@@ -118,6 +119,16 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('role').setDescription('查看某個身分組的危險權限與可管理的頻道')
         .addRoleOption((o) => o.setName('role').setDescription('要檢查的身分組').setRequired(true))
         .addBooleanOption((o) => o.setName('public').setDescription('是否公開顯示在頻道(預設否,只有你看得到)'))),
+    new SlashCommandBuilder().setName('entry').setDescription('入境申請設定(僅限機器人擁有者)')
+      .setDMPermission(false)
+      .addSubcommand((s) => s.setName('setup').setDescription('設定申請頻道、收發(審核)頻道與授予的身分組,並發送選單')
+        .addChannelOption((o) => o.setName('apply_channel').setDescription('放「申請入境」選單的頻道').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
+        .addChannelOption((o) => o.setName('review_channel').setDescription('接收申請、供管理員審核的頻道').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
+        .addRoleOption((o) => o.setName('role').setDescription('審核通過後授予的身分組').setRequired(true)))
+      .addSubcommand((s) => s.setName('role').setDescription('只更改審核通過後授予的身分組')
+        .addRoleOption((o) => o.setName('role').setDescription('新的身分組').setRequired(true)))
+      .addSubcommand((s) => s.setName('panel').setDescription('重新發送申請選單(舊的會被刪除)'))
+      .addSubcommand((s) => s.setName('status').setDescription('查看目前設定與申請統計')),
   ].map((c) => c.toJSON());
   try {
     await new REST({ version: '10' }).setToken(DISCORD_TOKEN).put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
@@ -168,6 +179,72 @@ async function sendEmbeds(it, embeds, isPublic = false) {
   for (let i = 10; i < embeds.length; i += 10) await it.followUp({ embeds: embeds.slice(i, i + 10), ...(isPublic ? {} : { flags: EPHEMERAL }) });
 }
 
+// ── /entry 指令(僅限機器人擁有者)──
+async function handleEntryCommand(it, client) {
+  if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
+    return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
+  }
+  const sub = it.options.getSubcommand();
+  const c = entry.cur();
+  if (sub === 'status') {
+    const apps = Object.values(c.apps); const n = (st) => apps.filter((a) => a.status === st).length;
+    const role = c.roleId ? it.guild.roles.cache.get(c.roleId) : null;
+    const lines = [
+      `申請頻道:${c.applyChannelId ? `<#${c.applyChannelId}>` : '未設定'}`,
+      `收發頻道:${c.reviewChannelId ? `<#${c.reviewChannelId}>` : '未設定'}`,
+      `授予身分組:${role ? `**${role.name}**` : (c.roleId ? '(已不存在)' : '未設定')}`,
+      `選單訊息:${c.panelMessageId ? `存在紀錄(ID ${c.panelMessageId})` : '尚未發送'}`,
+      `申請統計:待審 ${n('pending')}、通過 ${n('approved')}、駁回 ${n('rejected')}(共 ${apps.length} 筆)`,
+    ];
+    return it.reply({ content: lines.join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+  }
+  await it.deferReply({ flags: EPHEMERAL });
+  const problems = [];
+  // 驗證身分組:不得含危險權限,且 Bot 能授予
+  const checkRole = (role) => {
+    const bad = entry.dangerousPerms(role);
+    if (bad.length) return `身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),審核通過就等於送出這些權限,拒絕設定。請改用一個不含管理類權限的身分組。`;
+    return entry.checkGrantable(it.guild, role);
+  };
+  // 驗證頻道:Bot 要能看到並發訊息、嵌入
+  const checkChannel = (ch, label) => {
+    const p = ch.permissionsFor(it.guild.members.me);
+    if (!p || !p.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) return `Bot 在${label}「${ch.name}」沒有 檢視頻道/發送訊息/嵌入連結 權限`;
+    return null;
+  };
+  if (sub === 'role') {
+    const role = it.options.getRole('role'); const why = checkRole(role);
+    if (why) return it.editReply(`❌ ${why}`);
+    c.roleId = role.id; await entry.save();
+    return it.editReply(`✅ 審核通過後將授予「${role.name}」。`);
+  }
+  if (sub === 'panel') {
+    if (!c.applyChannelId) return it.editReply('❌ 尚未設定申請頻道,請先用 `/entry setup`。');
+    const r = await entry.ensurePanel(client, { force: true });
+    return it.editReply(r.ok ? '✅ 已重新發送申請選單。' : `❌ ${r.why}`);
+  }
+  if (sub === 'setup') {
+    const apply = it.options.getChannel('apply_channel'), review = it.options.getChannel('review_channel'), role = it.options.getRole('role');
+    if (apply.id === review.id) problems.push('申請頻道與收發頻道不能是同一個(申請人會看到別人的申請內容)');
+    const ca = checkChannel(apply, '申請頻道'); if (ca) problems.push(ca);
+    const cr = checkChannel(review, '收發頻道'); if (cr) problems.push(cr);
+    const cro = checkRole(role); if (cro) problems.push(cro);
+    // 收發頻道若對 @everyone 可見,申請內容(國籍、犯罪紀錄)會被所有人看到:只警告不擋,由擁有者決定
+    const everyoneSees = review.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
+    if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
+    const changedApply = c.applyChannelId && c.applyChannelId !== apply.id;
+    c.applyChannelId = apply.id; c.reviewChannelId = review.id; c.roleId = role.id;
+    if (changedApply) { /* 換頻道:ensurePanel 會刪除舊選單 */ }
+    await entry.save();
+    const r = await entry.ensurePanel(client, { force: !!changedApply });
+    return it.editReply([
+      `✅ 設定完成:申請頻道 <#${apply.id}>、收發頻道 <#${review.id}>、授予「${role.name}」。`,
+      r.ok ? (r.resent ? '已發送申請選單。' : '申請頻道已有選單,沿用不重發。') : `⚠ 選單發送失敗:${r.why}`,
+      everyoneSees ? '⚠ **收發頻道目前所有人都看得到**,申請內容(國籍、犯罪紀錄)會外洩,建議改成只有管理員可見。' : '',
+    ].filter(Boolean).join('\n'));
+  }
+}
+
 function startBot() {
   if (!DISCORD_TOKEN) return console.warn('[Bot] 未設定 DISCORD_BOT_TOKEN,Bot 不會啟動');
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
@@ -182,10 +259,18 @@ function startBot() {
   client.once('clientReady', async () => {
     console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_RELAY_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
     await registerCommands();
+    try {
+      const c = entry.cur(); let fixed = 0;
+      for (const a of Object.values(c.apps)) if (a.status === 'deciding') { a.status = 'pending'; fixed++; }
+      if (fixed) { await entry.save(); console.log(`[Entry] 還原 ${fixed} 筆處理中斷的申請`); }
+      if (c.applyChannelId) { const r = await entry.ensurePanel(client); console.log('[Entry] 選單:', r.ok ? (r.resent ? '已重發' : '沿用現有') : r.why); }
+    } catch (e) { console.error('[Entry] 啟動檢查失敗:', e.message); }
   });
 
   client.on('interactionCreate', async (it) => {
     try {
+      if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
+      if (it.isChatInputCommand() && it.commandName === 'entry') return handleEntryCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'security') {
         // 權限:僅機器人(應用程式)擁有者;且只能在本伺服器使用(私訊或其他伺服器一律拒絕)
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
