@@ -75,6 +75,18 @@ admin.mount(app);
 
 
 
+
+// [暫時診斷] 測 Render 到 Discord Gateway / REST 的連線(只回狀態,不含 token);用完即刪
+app.get('/_diag/gw', async (_req, res) => {
+  const out = {}; const dns = require('dns').promises; const net = require('net'); const tls = require('tls');
+  const t = async (k, fn) => { const s = Date.now(); try { out[k] = { ok: true, ms: Date.now() - s, ...(await fn()) }; } catch (e) { out[k] = { ok: false, ms: Date.now() - s, err: String(e.code || e.message).slice(0, 100) }; } };
+  await t('dns gateway.discord.gg', async () => ({ addrs: (await dns.lookup('gateway.discord.gg', { all: true })).map((a) => a.address).slice(0, 3) }));
+  await t('tcp 443 gateway', () => new Promise((ok, no) => { const s = net.connect(443, 'gateway.discord.gg'); s.setTimeout(8000); s.on('connect', () => { s.destroy(); ok({}); }); s.on('timeout', () => { s.destroy(); no(new Error('TIMEOUT')); }); s.on('error', no); }));
+  await t('tls gateway', () => new Promise((ok, no) => { const s = tls.connect({ host: 'gateway.discord.gg', port: 443, servername: 'gateway.discord.gg', timeout: 8000 }, () => { const p = s.getProtocol(); s.destroy(); ok({ proto: p }); }); s.on('timeout', () => { s.destroy(); no(new Error('TIMEOUT')); }); s.on('error', no); }));
+  await t('rest /gateway/bot', async () => { const r = await fetch('https://discord.com/api/v10/gateway/bot', { headers: { Authorization: 'Bot ' + process.env.DISCORD_BOT_TOKEN, 'User-Agent': 'DiscordBot (x,1)' }, signal: AbortSignal.timeout(10000) }); const j = await r.json(); return { status: r.status, url: j.url, remaining: j.session_start_limit && j.session_start_limit.remaining }; });
+  await t('websocket open', () => new Promise((ok, no) => { const ws = new WebSocket('wss://gateway.discord.gg/?v=10&encoding=json'); const to = setTimeout(() => { try { ws.close(); } catch {} no(new Error('TIMEOUT 10s')); }, 10000); ws.onmessage = (m) => { clearTimeout(to); let op = null; try { op = JSON.parse(m.data).op; } catch {} ws.close(); ok({ first_op: op }); }; ws.onerror = (e) => { clearTimeout(to); no(new Error('ws error')); }; }));
+  res.json(out);
+});
 app.get('/healthz', (_req, res) => res.send('ok'));   // 輕量:不查資料庫,保活與外部監控都打這個
 // 保活狀態(公開,只回最少資訊:不含網址與錯誤內容)
 app.get('/healthz/keepalive', (_req, res) => {
