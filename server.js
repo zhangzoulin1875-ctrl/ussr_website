@@ -76,17 +76,6 @@ admin.mount(app);
 
 
 
-// [暫時診斷] 看 Discord 429 的內容(只回限流資訊,不含 token);用完即刪
-app.get('/_diag/gw', async (_req, res) => {
-  const out = [];
-  for (let i = 0; i < 3; i++) {
-    try { const r = await fetch('https://discord.com/api/v10/gateway/bot', { headers: { Authorization: 'Bot ' + process.env.DISCORD_BOT_TOKEN, 'User-Agent': 'DiscordBot (https://cccp-website.onrender.com, 1.0)' }, signal: AbortSignal.timeout(10000) });
-      const body = (await r.text()).slice(0, 220); const h = {}; for (const k of ['retry-after', 'x-ratelimit-global', 'x-ratelimit-scope', 'x-ratelimit-remaining', 'x-ratelimit-reset-after', 'via', 'cf-ray', 'server']) if (r.headers.get(k)) h[k] = r.headers.get(k);
-      out.push({ status: r.status, headers: h, body: r.status === 200 ? '(ok)' : body }); } catch (e) { out.push({ err: String(e.message) }); }
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  res.json(out);
-});
 app.get('/healthz', (_req, res) => res.send('ok'));   // 輕量:不查資料庫,保活與外部監控都打這個
 // 保活狀態(公開,只回最少資訊:不含網址與錯誤內容)
 app.get('/healthz/keepalive', (_req, res) => {

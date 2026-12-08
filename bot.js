@@ -21,10 +21,10 @@ const EPHEMERAL = MessageFlags.Ephemeral;
 
 const cooldowns = new Map();
 // Bot 健康狀態(供 /healthz/keepalive 顯示;不含任何敏感資訊)
-const health = { ready: false, readyAt: null, lastEventAt: null, logins: 0, loginFails: 0, restarts: 0, lastRestartReason: null };
+const health = { rateLimitedUntil: 0, rateLimit: null, ready: false, readyAt: null, lastEventAt: null, logins: 0, loginFails: 0, restarts: 0, lastRestartReason: null };
 function botHealth() {
   const ago = (t) => (t ? Math.round((Date.now() - t) / 1000) : null);
-  return { ready: health.ready, ready_seconds_ago: ago(health.readyAt), last_event_seconds_ago: ago(health.lastEventAt), ws_ping_ms: health.ping ?? null, logins: health.logins, login_fails: health.loginFails, self_restarts: health.restarts, last_restart_reason: health.lastRestartReason };
+  return { rate_limited_seconds_left: health.rateLimitedUntil > Date.now() ? Math.round((health.rateLimitedUntil - Date.now()) / 1000) : 0, rate_limit: health.rateLimit, ready: health.ready, ready_seconds_ago: ago(health.readyAt), last_event_seconds_ago: ago(health.lastEventAt), ws_ping_ms: health.ping ?? null, logins: health.logins, login_fails: health.loginFails, self_restarts: health.restarts, last_restart_reason: health.lastRestartReason };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -436,6 +436,12 @@ function startBot() {
 
 
   // ── 連線事件記錄(之前完全沒有,連線出問題時看不到任何線索)──
+  client.rest.on('rateLimited', (info) => {
+    const wait = Math.max(0, Number(info.timeToReset) || 0);
+    health.rateLimit = { global: !!info.global, scope: info.scope || null, route: String(info.route || info.url || '').replace(/\/\d{15,}/g, '/:id').slice(0, 60), wait_seconds: Math.round(wait / 1000), at: Date.now() };
+    health.rateLimitedUntil = Date.now() + wait;
+    console.warn(`[Bot] Discord 限流:${health.rateLimit.global ? '全域(整個 IP)' : '路徑'} ${health.rateLimit.route},需等 ${health.rateLimit.wait_seconds} 秒`);
+  });
   client.on('error', (e) => console.error('[Bot] client error:', e && e.message));
   client.on('warn', (m) => console.warn('[Bot] warn:', String(m).slice(0, 200)));
   client.on('shardError', (e) => console.error('[Bot] shard error:', e && e.message));
@@ -470,6 +476,7 @@ function startBot() {
   let bad = 0;
   const watchdog = setInterval(() => {
     if (loggingIn) return;
+    if (health.rateLimitedUntil > Date.now()) { bad = 0; return; }   // 被 Discord 限流:乖乖等,重啟只會再敲門讓封鎖延長
     const ping = client.ws.ping; health.ping = Number.isFinite(ping) ? ping : null;
     const wsOk = client.ws.status === 0;                            // 0 = READY
     const silent = health.lastEventAt && Date.now() - health.lastEventAt > 6 * 3600 * 1000;   // 太久沒任何事件只當參考,不單獨觸發
