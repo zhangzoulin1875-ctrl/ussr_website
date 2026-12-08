@@ -20,6 +20,12 @@ const CONFIG_KEY = 'bot_config.json';
 const EPHEMERAL = MessageFlags.Ephemeral;
 
 const cooldowns = new Map();
+// Bot 健康狀態(供 /healthz/keepalive 顯示;不含任何敏感資訊)
+const health = { ready: false, readyAt: null, lastEventAt: null, logins: 0, loginFails: 0, restarts: 0, lastRestartReason: null };
+function botHealth() {
+  const ago = (t) => (t ? Math.round((Date.now() - t) / 1000) : null);
+  return { ready: health.ready, ready_seconds_ago: ago(health.readyAt), last_event_seconds_ago: ago(health.lastEventAt), ws_ping_ms: health.ping ?? null, logins: health.logins, login_fails: health.loginFails, self_restarts: health.restarts, last_restart_reason: health.lastRestartReason };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── 設定 ──
@@ -28,21 +34,24 @@ const setConfig = (patch) => db.saveContent(CONFIG_KEY, { ...getConfig(), ...pat
 
 // ── 擁有者(向 Discord 查詢應用程式擁有者;Team 則取 Team 擁有者;快取 10 分鐘)──
 let ownerCache = { at: 0, ids: new Set() };
-async function getOwnerIds(client) {
-  if (Date.now() - ownerCache.at < 10 * 60 * 1000 && ownerCache.ids.size) return ownerCache.ids;
-  const app = await client.application.fetch();
+async function getOwnerIds(client, { force = false } = {}) {
+  if (!force && ownerCache.ids.size && Date.now() - ownerCache.at < 30 * 60 * 1000) return ownerCache.ids;   // 30 分鐘內直接用快取
+  const app = await Promise.race([client.application.fetch(), new Promise((_, rej) => setTimeout(() => rej(new Error('查詢擁有者逾時')), 8000))]);
   const ids = new Set();
   if (app.owner) {
-    if (app.owner.members) { // Team
-      if (app.owner.ownerId) ids.add(String(app.owner.ownerId));
-    } else ids.add(String(app.owner.id));
+    if (app.owner.members) { if (app.owner.ownerId) ids.add(String(app.owner.ownerId)); } // Team
+    else ids.add(String(app.owner.id));
   }
-  ownerCache = { at: Date.now(), ids };
+  if (ids.size) ownerCache = { at: Date.now(), ids };
   return ids;
 }
 async function isBotOwner(client, userId) {
   try { return (await getOwnerIds(client)).has(String(userId)); }
-  catch (e) { console.error('[Bot] 取得擁有者失敗,一律拒絕:', e.message); return false; }
+  catch (e) {
+    // 查詢失敗:若曾成功取得過擁有者(最近 24 小時內),沿用舊結果;從未取得過則一律拒絕(安全預設)
+    if (ownerCache.ids.size && Date.now() - ownerCache.at < 24 * 3600 * 1000) { console.warn('[Bot] 擁有者查詢失敗,沿用舊快取:', e.message); return ownerCache.ids.has(String(userId)); }
+    console.error('[Bot] 取得擁有者失敗,一律拒絕:', e.message); return false;
+  }
 }
 
 // ── Gemini(經中繼)──
@@ -136,6 +145,28 @@ async function registerCommands() {
   } catch (e) { console.error('[Bot] 斜線指令更新失敗:', e.message); }
 }
 
+
+// ── 3 秒保險:Discord 要求互動 3 秒內回應,否則顯示「該申請未受回應」。
+// 管理指令的第一步會呼叫 Discord API 驗擁有者,若剛好很慢就會超時。這裡包一層:
+// 超過 1.5 秒還沒有回應,就自動替它 deferReply(之後有 15 分鐘),後續的 reply 自動轉成 editReply。
+// 已經自己 defer/reply 的指令完全不受影響。
+function guardInteraction(it) {
+  const origReply = it.reply.bind(it), origDefer = it.deferReply.bind(it);
+  let auto = false;
+  const timer = setTimeout(async () => {
+    if (it.deferred || it.replied) return;
+    try { await origDefer({ flags: EPHEMERAL }); auto = true; } catch { /* 可能剛好同時回應了,忽略 */ }
+  }, 1500);
+  const done = () => clearTimeout(timer);
+  it.deferReply = async (opts) => { done(); if (auto) return; return origDefer(opts); };      // 已被自動 defer 就不再 defer
+  it.reply = async (opts) => {
+    done();
+    if (auto || it.deferred) { const { flags, ...rest } = opts || {}; return it.editReply(rest); }   // 已 defer:改用 editReply
+    return origReply(opts);
+  };
+  it.__guardDone = done;
+  return it;
+}
 
 // ── 安全檢查 ──
 const SCAN_COOLDOWN = new Map();
@@ -256,7 +287,11 @@ function startBot() {
     modelCache = { at: Date.now(), list: await listTextModels() }; return modelCache.list;
   };
 
-  client.once('clientReady', async () => {
+  client.on('clientReady', async () => {      // on 而非 once:自動重連/重新登入後也要更新狀態
+    health.ready = true; health.readyAt = Date.now(); health.lastEventAt = Date.now();
+    getOwnerIds(client, { force: true }).catch((e) => console.warn('[Bot] 預載擁有者失敗(之後第一次用指令時再試):', e.message));
+    if (health.registered) return;            // 指令註冊與選單檢查只在第一次登入做,重新登入不重複
+    health.registered = true;
     console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_RELAY_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
     await registerCommands();
     try {
@@ -268,6 +303,8 @@ function startBot() {
   });
 
   client.on('interactionCreate', async (it) => {
+    health.lastEventAt = Date.now();
+    if (it.isChatInputCommand && it.isChatInputCommand()) guardInteraction(it);
     try {
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
       if (it.isChatInputCommand() && it.commandName === 'entry') return handleEntryCommand(it, client);
@@ -397,6 +434,50 @@ function startBot() {
     }
   });
 
-  client.login(DISCORD_TOKEN).catch((e) => console.error('[Bot Login Error]', e.message));
+
+  // ── 連線事件記錄(之前完全沒有,連線出問題時看不到任何線索)──
+  client.on('error', (e) => console.error('[Bot] client error:', e && e.message));
+  client.on('warn', (m) => console.warn('[Bot] warn:', String(m).slice(0, 200)));
+  client.on('shardError', (e) => console.error('[Bot] shard error:', e && e.message));
+  client.on('shardDisconnect', (ev, id) => { health.ready = false; console.warn(`[Bot] shard ${id} 斷線 (code ${ev && ev.code})`); });
+  client.on('shardReconnecting', (id) => console.log(`[Bot] shard ${id} 重新連線中`));
+  client.on('shardResume', (id) => { health.ready = true; health.lastEventAt = Date.now(); console.log(`[Bot] shard ${id} 已恢復`); });
+  client.on('invalidated', () => { console.error('[Bot] session 失效,嘗試重新登入'); selfRestart('session invalidated'); });
+  process.on('unhandledRejection', (e) => console.error('[Bot] unhandledRejection:', e && (e.stack || e.message || e)));
+
+  // ── 登入(失敗就退避重試,不再只印一行就永遠離線)──
+  let loggingIn = false;
+  async function loginWithRetry() {
+    if (loggingIn) return; loggingIn = true;
+    for (let attempt = 1; ; attempt++) {
+      try { health.logins++; await client.login(DISCORD_TOKEN); loggingIn = false; return; }
+      catch (e) {
+        health.loginFails++; health.ready = false;
+        const wait = Math.min(300000, 5000 * 3 ** Math.min(attempt - 1, 4));       // 5s,15s,45s,135s,上限 300s
+        console.error(`[Bot Login Error] 第 ${attempt} 次失敗:${e.message};${Math.round(wait / 1000)} 秒後重試`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+  // 主動重啟連線:destroy 後重新登入(同一個 client,事件處理器都還在)
+  async function selfRestart(reason) {
+    health.restarts++; health.lastRestartReason = reason; health.ready = false;
+    console.warn(`[Bot] 主動重啟連線:${reason}`);
+    try { await client.destroy(); } catch {}
+    loggingIn = false; loginWithRetry();
+  }
+  // ── 殭屍連線偵測:每 60 秒檢查,連續 3 次異常才重啟(約 3 分鐘),避免短暫抖動就重連 ──
+  let bad = 0;
+  const watchdog = setInterval(() => {
+    if (loggingIn) return;
+    const ping = client.ws.ping; health.ping = Number.isFinite(ping) ? ping : null;
+    const wsOk = client.ws.status === 0;                            // 0 = READY
+    const silent = health.lastEventAt && Date.now() - health.lastEventAt > 6 * 3600 * 1000;   // 太久沒任何事件只當參考,不單獨觸發
+    const pingOk = Number.isFinite(ping) && ping >= 0 && ping < 15000;
+    if (!wsOk || !pingOk) { bad++; if (bad >= 3) { bad = 0; selfRestart(`連線異常 (ws.status=${client.ws.status}, ping=${ping})`); } }
+    else bad = 0;
+  }, 60000);
+  watchdog.unref();
+  loginWithRetry();
 }
-module.exports = { startBot };
+module.exports = { startBot, botHealth };

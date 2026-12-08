@@ -79,7 +79,7 @@ app.get('/healthz', (_req, res) => res.send('ok'));   // 輕量:不查資料庫,
 // 保活狀態(公開,只回最少資訊:不含網址與錯誤內容)
 app.get('/healthz/keepalive', (_req, res) => {
   const k = require('./keepalive').state; const ago = (t) => (t ? Math.round((Date.now() - t) / 60000) : null);
-  res.json({ enabled: k.enabled, ok: k.ok, fail: k.fail, last_ok_minutes_ago: ago(k.lastOk), uptime_minutes: Math.round(process.uptime() / 60) });
+  res.json({ enabled: k.enabled, ok: k.ok, fail: k.fail, last_ok_minutes_ago: ago(k.lastOk), uptime_minutes: Math.round(process.uptime() / 60), bot: require('./bot').botHealth() });
 });
 
 app.get('/', (_req, res) => {
