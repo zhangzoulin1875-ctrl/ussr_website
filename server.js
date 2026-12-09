@@ -56,11 +56,12 @@ function layout(site, active, title, body) {
 </footer>
 <button class="to-top" aria-label="回到頂端" title="回到頂端">▲</button>
 <script src="/js/main.js"></script>
+<script src="/js/scene.js" defer></script>
 </body>
 </html>`;
 }
 
-const pageHead = (t, sub) => `<section class="page-head"><div class="ph-deco" aria-hidden="true"><span>★</span><span>☭</span><span>★</span></div><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</section>`;
+const pageHead = (t, sub, banner) => `<section class="page-head"${banner ? ` style="--banner:url('/img/${banner}.svg')"` : ''}><div class="ph-deco" aria-hidden="true"><span>★</span><span>☭</span><span>★</span></div><h1>${esc(t)}</h1>${sub ? `<p>${esc(sub)}</p>` : ''}</section>`;
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -87,16 +88,28 @@ app.get('/', (_req, res) => {
   const site = load('site.json');
   const news = load('news.json').slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
   const body = `
-<section class="hero">
+<section class="hero has-scene">
+  <div class="scene" aria-hidden="true">
+    <div class="layer l-sky" data-depth="0.02" data-scroll="0.05"><img src="/img/scene-sky.svg" alt="" width="1600" height="700" fetchpriority="high"></div>
+    <div class="layer l-far" data-depth="0.05" data-scroll="0.10"><img src="/img/scene-far.svg" alt="" width="1600" height="700"></div>
+    <div class="glow"></div>
+    <div class="layer l-mid" data-depth="0.10" data-scroll="0.17"><img src="/img/scene-mid.svg" alt="" width="1600" height="700"></div>
+    <div class="layer l-near" data-depth="0.18" data-scroll="0.26"><img src="/img/scene-near.svg" alt="" width="1600" height="700"></div>
+    <div class="layer l-fore" data-depth="0.30" data-scroll="0.36"><img src="/img/scene-fore.svg" alt="" width="1600" height="700"></div>
+    <div class="vignette"></div>
+  </div>
   <div class="hero-rays" aria-hidden="true"></div>
   <div class="hero-sparks" aria-hidden="true">${Array.from({ length: 14 }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</div>
-  <div class="hero-star">☭</div>
-  <h1>${esc(site.name)}</h1>
-  <p class="hero-motto">${esc(site.motto)}</p>
-  <div class="hero-actions">
-    <a class="btn btn-gold" href="${esc(DISCORD_INVITE)}" target="_blank" rel="noopener">加入 Discord</a>
-    <a class="btn btn-outline" href="/constitution">閱讀憲法</a>
+  <div class="hero-content">
+    <div class="hero-star">☭</div>
+    <h1>${esc(site.name)}</h1>
+    <p class="hero-motto">${esc(site.motto)}</p>
+    <div class="hero-actions">
+      <a class="btn btn-gold" href="${esc(DISCORD_INVITE)}" target="_blank" rel="noopener">加入 Discord</a>
+      <a class="btn btn-outline" href="/constitution">閱讀憲法</a>
+    </div>
   </div>
+  <div class="scroll-hint" aria-hidden="true">SCROLL</div>
 </section>
 <section class="container">
   <h2 class="section-title">國家簡介</h2>
@@ -109,8 +122,15 @@ app.get('/', (_req, res) => {
     <div><span>貨幣</span><b>${esc(site.currency)}</b></div>
     <div><span>國歌</span><b>${esc(site.anthem)}</b></div>
   </div>
+  <img class="divider" src="/img/divider.svg" alt="" width="520" height="44" loading="lazy">
   <h2 class="section-title">立國三柱</h2>
-  <div class="cards reveal-group">${site.pillars.map((p) => `<article class="card"><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></article>`).join('')}</div>
+  <div class="cards reveal-group tilt-wrap">${site.pillars.map((p) => `<article class="card tilt" data-tilt="8"><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></article>`).join('')}</div>
+  <h2 class="section-title">國家建設</h2>
+  <div class="poster reveal-group tilt-wrap">
+    <figure class="tilt" data-tilt="6"><img src="/img/poster-industry.svg" alt="工業建設海報:齒輪、工廠與五角星" width="800" height="600" loading="lazy"><figcaption>工業 · 鋼鐵與齒輪</figcaption></figure>
+    <figure class="tilt" data-tilt="6"><img src="/img/poster-agri.svg" alt="農業豐收海報:麥田、拖拉機與落日" width="800" height="600" loading="lazy"><figcaption>農業 · 豐收與土地</figcaption></figure>
+    <figure class="tilt" data-tilt="6"><img src="/img/poster-science.svg" alt="科學航天海報:原子軌道與火箭" width="800" height="600" loading="lazy"><figcaption>科學 · 原子與星辰</figcaption></figure>
+  </div>
   <h2 class="section-title">最新公告</h2>
   <div class="news-list">${news.map(newsItem).join('')}</div>
   <p class="center"><a class="btn btn-red" href="/news">查看全部公告</a></p>
@@ -125,7 +145,7 @@ function newsItem(n) {
 app.get('/government', (_req, res) => {
   const site = load('site.json');
   const g = load('government.json');
-  const body = `${pageHead('政府與政體架構', g.intro)}
+  const body = `${pageHead('政府與政體架構', g.intro, 'poster-industry')}
 <section class="container">
   <h2 class="section-title">權力機關</h2>
   <div class="org-chart">${g.organs.map((o) => `<div class="org-node"><small>${esc(o.role)}</small><h3>${esc(o.name)}</h3><p>${esc(o.desc)}</p></div>`).join('<div class="org-arrow">▼</div>')}</div>
@@ -156,7 +176,7 @@ app.get('/constitution', (_req, res) => {
 app.get('/news', (_req, res) => {
   const site = load('site.json');
   const news = load('news.json').slice().sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-  const body = `${pageHead('新聞公告', '聯盟最新消息與官方公告')}
+  const body = `${pageHead('新聞公告', '聯盟最新消息與官方公告', 'poster-science')}
 <section class="container narrow"><div class="news-list reveal-group">${news.map(newsItem).join('')}</div></section>`;
   res.send(layout(site, '/news', '新聞公告', body));
 });
@@ -165,7 +185,7 @@ app.get('/history', (_req, res) => {
   const site = load('site.json');
   const h = load('history.json');
   const hasMap = fs.existsSync(path.join(__dirname, 'public', 'img', 'map.png'));
-  const body = `${pageHead('歷史與地圖', h.intro)}
+  const body = `${pageHead('歷史與地圖', h.intro, 'poster-agri')}
 <section class="container narrow">
   <h2 class="section-title">大事記</h2>
   <div class="timeline reveal-group">${h.timeline.map((t) => `<div class="tl-item"><div class="tl-date">${esc(t.date)}</div><div class="tl-body"><h3>${esc(t.title)}</h3><p>${esc(t.text)}</p></div></div>`).join('')}</div>
@@ -180,7 +200,7 @@ require('./docs-routes').mount(app, { layout, pageHead, load, esc, adminOnly: au
 
 app.get('/join', (_req, res) => {
   const site = load('site.json');
-  const body = `${pageHead('加入我們', '成為聯盟公民,與同志們一起建設國家')}
+  const body = `${pageHead('加入我們', '成為聯盟公民,與同志們一起建設國家', 'poster-industry')}
 <section class="container narrow">
   <div class="steps reveal-group">
     <div class="step"><span>1</span><div><h3>加入 Discord 伺服器</h3><p>點擊下方按鈕取得邀請,進入聯盟官方伺服器。</p></div></div>
