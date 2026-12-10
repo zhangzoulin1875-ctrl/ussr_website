@@ -32,7 +32,14 @@ function botHealth() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── 設定 ──
-const getConfig = () => ({ model: DEFAULT_MODEL, ...(db.getEdited(CONFIG_KEY) || {}) });
+const MAX_MODELS = 6;
+const getConfig = () => { const c = { model: DEFAULT_MODEL, ...(db.getEdited(CONFIG_KEY) || {}) }; c.models = modelList(c); c.model = c.models[0]; return c; };
+// 有序模型清單:舊設定只有單一 model 時,視為清單的第一個
+function modelList(c) {
+  const raw = Array.isArray(c.models) && c.models.length ? c.models : [c.model || DEFAULT_MODEL];
+  const out = [...new Set(raw.map((m) => String(m || '').trim().replace(/^models\//, '')).filter((m) => MODEL_RE.test(m)))].slice(0, MAX_MODELS);
+  return out.length ? out : [DEFAULT_MODEL];     // 設定被改壞導致全部非法時,退回預設,絕不回傳空清單
+}
 const setConfig = (patch) => db.saveContent(CONFIG_KEY, { ...getConfig(), ...patch });
 
 // ── 擁有者(向 Discord 查詢應用程式擁有者;Team 則取 Team 擁有者;快取 10 分鐘)──
@@ -128,29 +135,55 @@ async function probeModel(name) {
 const PERSONA = `你是蘇聯模擬國家 Discord 伺服器(CCCP official)的書記處 AI 官員。
 說話風格:帶有蘇聯官方宣傳與官僚語氣,使用繁體中文,稱呼對方為「同志」或「公民」。
 職責:協助解答問題、發布官腔聲明或進行角色扮演。保持冷靜、威嚴且具服從性。不可承認自己是 AI 程式,你就是聯盟的公務員。回答簡潔,不超過 600 字。`;
-async function chat(model, userText) {
-  let lastErr;
-  for (let i = 0; i < 2; i++) {
-    try {
-      const j = await relay({ action: 'chat', model, text: userText, persona: PERSONA });
-      if (!j.ok) { const e = new Error(j.message || 'gemini error'); e.status = j.status; throw e; }
-      if (j.blocked) return { text: '該來信內容未通過審查,書記處拒絕處理。' };
-      return { text: j.text || '(書記處沉默不語)' };
-    } catch (e) { lastErr = e; if (e.status !== 503 && e.status !== 500) break; await sleep(1500); }
-  }
-  throw lastErr;
+// ── 多模型輪替 ──
+// 可輪替的失敗(換個模型可能就好):額度 429、過載 503/500、下架 404、逾時/網路、空回應。
+// 不輪替:400/403(請求或金鑰本身有問題,換模型也一樣,只會白燒額度)。
+const ATTEMPT_MS = 10000;          // 單一模型超過這個時間沒回應就視為卡住,換下一個
+const TOTAL_MS = 30000;            // 所有嘗試合計上限(最壞情況使用者最多等約 40 秒)
+const cooldown = new Map();        // 模型 → 冷卻到何時(期間直接跳過,不再每則訊息先撞壞模型)
+const COOLDOWN = { 429: 60000, 503: 30000, 500: 30000, 404: 600000, timeout: 30000, empty: 15000 };
+const rotatable = (e) => e.status === 429 || e.status === 503 || e.status === 500 || e.status === 404 || e.status === 'network' || e.status === 'empty' || String(e.status).startsWith('relay5');
+const coolKey = (e) => (e.status === 'network' ? 'timeout' : e.status === 'empty' ? 'empty' : String(e.status).startsWith('relay5') ? 503 : e.status);
+async function chatOnce(model, userText) {
+  const j = await relay({ action: 'chat', model, text: userText, persona: PERSONA }, ATTEMPT_MS);
+  if (!j.ok) { const e = new Error(j.message || 'gemini error'); e.status = j.message === 'empty_response' ? 'empty' : j.status; throw e; }
+  if (j.blocked) return { text: '該來信內容未通過審查,書記處拒絕處理。' };
+  return { text: j.text || '(書記處沉默不語)' };
 }
-function friendlyError(e, model) {
-  if (e.status === 'norelay') return '尚未設定 AI 中繼密鑰(GEMINI_RELAY_KEY),請管理員到主機環境變數設定。';
-  if (e.status === 'badkey') return 'AI 中繼密鑰不符,請確認主機的 GEMINI_RELAY_KEY 與中繼端一致。';
-  if (e.status === 'network' || String(e.status).startsWith('relay')) return 'AI 中繼暫時無法連線,請稍後再試。';
-  if (e.status === 404) return `模型 \`${model}\` 不存在或已下架。擁有者可用 \`/ai model_list\` 查看可用模型。`;
-  if (e.status === 429) return `模型 \`${model}\` 的免費額度已用盡,請稍後再試或改用其他模型。`;
-  if (e.status === 503) return `模型 \`${model}\` 目前過載,請稍後再試。`;
+// 依序嘗試清單中的模型。回傳 { text, model, tried }(model 為實際成功的那個);全部失敗則丟出最後一個錯誤,並附上 tried。
+async function chat(models, userText, now = Date.now, onAttempt = null) {
+  const list = Array.isArray(models) ? models : [models];
+  const started = now(); const tried = []; let lastErr = null;
+  // 先排掉冷卻中的;若全部都在冷卻,就忽略冷卻全部重試一輪(不能因為冷卻讓使用者完全沒有回應)
+  let usable = list.filter((m) => (cooldown.get(m) || 0) <= now());
+  if (!usable.length) usable = list;
+  for (const model of usable) {
+    if (now() - started > TOTAL_MS) break;
+    if (onAttempt) { try { await onAttempt(model); } catch {} }
+    try {
+      const r = await chatOnce(model, userText);
+      cooldown.delete(model);
+      return { ...r, model, tried: [...tried, { model, ok: true }] };
+    } catch (e) {
+      lastErr = e; tried.push({ model, status: e.status });
+      if (!rotatable(e)) { e.tried = tried; throw e; }                 // 不可輪替:直接回報,不浪費其他模型
+      const cd = COOLDOWN[coolKey(e)]; if (cd) cooldown.set(model, now() + cd);
+      console.warn(`[Bot AI] 模型 ${model} 失敗(${e.status}),${usable.indexOf(model) < usable.length - 1 ? '切換下一個' : '已無備援'}`);
+    }
+  }
+  const err = lastErr || new Error('no model'); err.tried = tried; throw err;
+}
+function friendlyError(e, model, tried) {
+  const n = tried && tried.length > 1 ? `(已依序嘗試 ${tried.length} 個模型,皆無法回應)` : '';
+  if (e.status === 'norelay') return '尚未設定 AI 金鑰(GEMINI_API_KEY),請管理員到主機環境變數設定。';
+  if (e.status === 'badkey') return 'AI 金鑰不符,請管理員確認 GEMINI_API_KEY。';
+  if (e.status === 429) return `AI 的免費額度暫時用盡${n},請稍後再試。`;
+  if (e.status === 503 || e.status === 500) return `AI 目前過載${n},請稍後再試。`;
+  if (e.status === 404) return `設定的模型不存在或已下架${n}。擁有者可用 \`/ai model_list\` 查看可用模型。`;
+  if (e.status === 'network' || e.status === 'empty' || String(e.status).startsWith('relay')) return `AI 暫時無法回應${n},請稍後再試。`;
   if (e.status === 400 || e.status === 403) return `模型 \`${model}\` 拒絕了請求(${e.status}),可能金鑰無權限或模型不支援。`;
   return `書記處通訊受到干擾(${e.status || e.name})。`;
 }
-
 // ── 斜線指令定義 ──
 async function registerCommands() {
   const commands = [
@@ -159,8 +192,13 @@ async function registerCommands() {
       .setDMPermission(false)
       .addSubcommand((s) => s.setName('status').setDescription('查看目前使用的 AI 模型'))
       .addSubcommand((s) => s.setName('model_list').setDescription('偵測可用的 Gemini 文字模型並實測是否能用'))
-      .addSubcommand((s) => s.setName('model_set').setDescription('選擇書記處使用的 AI 模型')
-        .addStringOption((o) => o.setName('model').setDescription('模型名稱(可輸入關鍵字搜尋)').setRequired(true).setAutocomplete(true))),
+      .addSubcommand((s) => s.setName('model_set').setDescription('設為首選模型(排在輪替清單第一位)')
+        .addStringOption((o) => o.setName('model').setDescription('模型名稱(可輸入關鍵字搜尋)').setRequired(true).setAutocomplete(true)))
+      .addSubcommand((s) => s.setName('model_add').setDescription('加入備援模型(首選失敗時依序輪替,最多 6 個)')
+        .addStringOption((o) => o.setName('model').setDescription('模型名稱').setRequired(true).setAutocomplete(true)))
+      .addSubcommand((s) => s.setName('model_remove').setDescription('從輪替清單移除模型')
+        .addStringOption((o) => o.setName('model').setDescription('要移除的模型').setRequired(true).setAutocomplete(true)))
+      .addSubcommand((s) => s.setName('model_order').setDescription('查看輪替順序與各模型目前狀態')),
     new SlashCommandBuilder().setName('security').setDescription('伺服器安全檢查(僅限機器人擁有者,結果只有你看得到)')
       .setDMPermission(false)
       .addSubcommand((s) => s.setName('scan').setDescription('全面檢查 webhook、頻道與身分組權限、機器人權限與伺服器設定')
@@ -406,7 +444,7 @@ function startBot() {
         if (!AI_ENABLED) return it.respond([]); // 暫停時不打任何外部服務
         if (!(await isBotOwner(client, it.user.id))) return it.respond([]);
         const q = String(it.options.getFocused() || '').toLowerCase();
-        let list = []; try { list = await cachedModels(); } catch {}
+        let list = []; try { list = it.options.getSubcommand() === 'model_remove' ? getConfig().models : await cachedModels(); } catch {}
         return it.respond(list.filter((m) => m.includes(q)).slice(0, 25).map((m) => ({ name: m, value: m })));
       }
       if (!it.isChatInputCommand() || it.commandName !== 'ai') return;
@@ -421,8 +459,12 @@ function startBot() {
       }
       if (AI_ENABLED && !AI_READY) return it.reply({ content: '尚未設定 GEMINI_API_KEY。', flags: EPHEMERAL });
 
+      const fmtOrder = () => getConfig().models.map((m, i) => { const cd = (cooldown.get(m) || 0) - Date.now(); return `${i + 1}. \`${m}\`${i === 0 ? '(首選)' : '(備援)'}${cd > 0 ? ` ⏸ 冷卻中 ${Math.ceil(cd / 1000)}s` : ''}`; }).join('\n');
       if (sub === 'status') {
-        return it.reply({ content: `AI 狀態:${AI_ENABLED ? '**啟用**' : '**暫停中**(未設 AI_ENABLED=1)'}\n目前模型:\`${getConfig().model}\`\n預設模型:\`${DEFAULT_MODEL}\``, flags: EPHEMERAL });
+        return it.reply({ content: `AI 狀態:${AI_ENABLED ? '**啟用**' : '**暫停中**(未設 AI_ENABLED=1)'}\n輪替順序(失敗/逾時 ${ATTEMPT_MS / 1000} 秒自動換下一個):\n${fmtOrder()}\n預設模型:\`${DEFAULT_MODEL}\``, flags: EPHEMERAL });
+      }
+      if (sub === 'model_order') {
+        return it.reply({ content: `輪替順序:\n${fmtOrder()}\n\n429 額度用盡冷卻 60 秒、過載/逾時 30 秒、下架 10 分鐘,冷卻中的模型會被跳過;全部都在冷卻時會強制重試一輪。`, flags: EPHEMERAL });
       }
       if (sub === 'model_list') {
         await it.deferReply({ flags: EPHEMERAL });
@@ -432,22 +474,35 @@ function startBot() {
         for (let i = 0; i < models.length; i += 7) { // 每批 7 個並行實測
           results.push(...await Promise.all(models.slice(i, i + 7).map(async (m) => [m, await probeModel(m)])));
         }
-        const cur = getConfig().model;
+        const cur = getConfig().models;
         const ok = results.filter(([, r]) => r.ok), bad = results.filter(([, r]) => !r.ok);
         let msg = `**可用(實測成功)${ok.length} 個:**\n` + (ok.map(([m, r]) => `${m === cur ? '▶' : '•'} \`${m}\` ${(r.ms / 1000).toFixed(1)}s`).join('\n') || '無');
         if (bad.length) msg += `\n\n**清單有列但不可用 ${bad.length} 個:**\n` + bad.map(([m, r]) => `• \`${m}\` ${r.note}`).join('\n');
         msg += `\n\n用 \`/ai model_set\` 切換。(▶ 為目前使用中;實測只代表此刻狀態)`;
         return it.editReply(msg.slice(0, 1990));
       }
-      if (sub === 'model_set') {
+      if (sub === 'model_set' || sub === 'model_add' || sub === 'model_remove') {
         await it.deferReply({ flags: EPHEMERAL });
         const name = it.options.getString('model').trim().replace(/^models\//, '');
+        const cur = getConfig().models;
+        if (sub === 'model_remove') {
+          if (!cur.includes(name)) return it.editReply(`清單裡沒有 \`${name}\`。目前順序:\n${fmtOrder()}`);
+          if (cur.length === 1) return it.editReply('清單只剩一個模型,不能移除(至少要保留一個)。');
+          await setConfig({ models: cur.filter((m) => m !== name) }); cooldown.delete(name);
+          return it.editReply(`已移除 \`${name}\`。目前順序:\n${fmtOrder()}`);
+        }
         const models = await listTextModels();
         if (!models.includes(name)) return it.editReply(`找不到模型 \`${name}\`。請從選單挑選,或先用 \`/ai model_list\` 查看。`);
         const r = await probeModel(name);
         if (!r.ok) return it.editReply(`模型 \`${name}\` 目前不可用(${r.note}),未變更設定。`);
-        await setConfig({ model: name });
-        return it.editReply(`已切換為 \`${name}\`(實測 ${(r.ms / 1000).toFixed(1)}s 回應正常),下一則對話起生效。`);
+        if (sub === 'model_set') {
+          await setConfig({ models: [name, ...cur.filter((m) => m !== name)].slice(0, MAX_MODELS) }); cooldown.delete(name);
+          return it.editReply(`已將 \`${name}\` 設為首選(實測 ${(r.ms / 1000).toFixed(1)}s)。目前順序:\n${fmtOrder()}`);
+        }
+        if (cur.includes(name)) return it.editReply(`\`${name}\` 已在清單裡。目前順序:\n${fmtOrder()}`);
+        if (cur.length >= MAX_MODELS) return it.editReply(`輪替清單最多 ${MAX_MODELS} 個,請先用 \`/ai model_remove\` 移除一個。`);
+        await setConfig({ models: [...cur, name] });
+        return it.editReply(`已加入備援 \`${name}\`(實測 ${(r.ms / 1000).toFixed(1)}s)。目前順序:\n${fmtOrder()}`);
       }
     } catch (e) {
       console.error('[Bot interaction]', e);
@@ -471,24 +526,17 @@ function startBot() {
     if (now - (cooldowns.get(message.author.id) || 0) < 10000) return message.reply('同志,你的請求過於頻繁,請稍後再向書記處遞交報告。');
     cooldowns.set(message.author.id, now);
 
-    let model = getConfig().model || DEFAULT_MODEL;
+    const models = getConfig().models;
     try {
       await message.channel.sendTyping();
       const content = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').trim().slice(0, 2000) || '你好';
-      let text;
-      try { ({ text } = await chat(model, content)); }
-      catch (e) {
-        // 已存的模型不存在(404,例如下架或名稱打錯)→ 自動退回預設並寫回設定,避免一直卡住
-        if (e.status === 404 && model !== DEFAULT_MODEL) {
-          console.warn(`[Bot] 模型 ${model} 不存在,退回預設 ${DEFAULT_MODEL}`);
-          await setConfig({ model: DEFAULT_MODEL }); model = DEFAULT_MODEL;
-          ({ text } = await chat(model, content));
-        } else throw e;
-      }
+      const r = await chat(models, content, Date.now, () => message.channel.sendTyping());
+      if (r.model !== models[0]) console.log(`[Bot AI] 首選 ${models[0]} 不可用,本次由備援 ${r.model} 回覆(嘗試 ${r.tried.length} 個)`);
+      const text = r.text;
       await message.reply({ content: text.length > 1950 ? text.slice(0, 1950) + '…' : text, allowedMentions: { parse: [], repliedUser: false } });
     } catch (e) {
-      console.error('[Bot AI]', model, e.status, e.message);
-      message.reply({ content: friendlyError(e, model), allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
+      console.error('[Bot AI]', (e.tried || []).map((t) => `${t.model}:${t.status}`).join(' → '), e.message);
+      message.reply({ content: friendlyError(e, models[0], e.tried), allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     }
   });
 
