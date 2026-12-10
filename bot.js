@@ -431,7 +431,7 @@ async function handleExamCommand(it, client) {
       `內部紀錄頻道:${c.logChannelId ? `<#${c.logChannelId}>` : '未設定'}`,
       `黨員身分組:${role ? `**${role.name}**` : (c.roleId ? '(已不存在)' : '未設定')}`,
       `及格分數:${c.passScore}`,
-      `題庫:${bank ? `${bank.questions.length} 題(單選 ${types.single}、多選 ${types.multi}),每場抽 ${exam.TOTAL} 題` : '**尚未匯入**'}`,
+      `題庫:${bank ? `${bank.questions.length} 題(單選 ${types.single}、多選 ${types.multi}),每場抽 ${exam.TOTAL} 題,來源:${db.getEdited(exam.BANK) ? '匯入覆蓋版' : '內建'}` : '**無可用題庫**'}`,
       `進行中的場次:${exam.sessions.size}`,
       `累計:及格 ${nPass} 人、冷卻中 ${nFail} 人`,
     ].join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
@@ -451,7 +451,7 @@ async function handleExamCommand(it, client) {
     const r = await exam.ensurePanel(client, { force: !!changed });
     return it.editReply([`✅ 設定完成:申請頻道 <#${apply.id}>、內部紀錄頻道 <#${log.id}>、授予「${role.name}」。`,
       r.ok ? (r.resent ? '已發送「參加政審」按鈕。' : '申請頻道已有按鈕,沿用不重發。') : `⚠ 按鈕發送失敗:${r.why}`,
-      exam.getBank() ? '' : '⚠ **還沒匯入題庫**,請用 `/admin` → 入黨政審 → 匯入題庫。',
+      
       c.enabled ? '' : '目前是**關閉**狀態,準備好後請到「開放 / 關閉政審」開放。',
       everyoneSees ? '⚠ **內部紀錄頻道目前所有人都看得到**,成績與每題正解會外洩,考試會失去意義。請改成只有管理員可見。' : ''].filter(Boolean).join('\n'));
   }

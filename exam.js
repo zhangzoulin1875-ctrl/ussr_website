@@ -15,7 +15,13 @@ const Q_MS = 90 * 1000, SESSION_MS = 40 * 60 * 1000, FAIL_COOLDOWN_MS = 24 * 60 
 const load = () => ({ applyChannelId: null, logChannelId: null, roleId: null, panelMessageId: null, panelChannelId: null, enabled: false, passScore: PASS_DEFAULT, taken: {}, seq: 0, ...(db.getEdited(KEY) || {}) });
 let state = null; const cur = () => (state || (state = load()));
 const save = () => db.saveContent(KEY, cur());
-const getBank = () => db.getEdited(BANK) || null;
+// 題庫來源:資料庫(/admin 匯入的覆蓋版)優先;沒有就用內建題庫(凱撒位移混淆,見 exambank_builtin.js)
+let builtin = null;
+const getBank = () => {
+  const d = db.getEdited(BANK); if (d && Array.isArray(d.questions)) return d;
+  if (!builtin) { try { const v = validateBank(require('./exambank_builtin')()); builtin = v.ok ? v.bank : false; } catch { builtin = false; } }
+  return builtin || null;
+};
 
 // ── 題庫驗證(匯入時嚴格檢查,錯誤要讓管理員看得懂)──
 function validateBank(raw) {
