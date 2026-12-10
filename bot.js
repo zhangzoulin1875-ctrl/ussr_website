@@ -6,6 +6,7 @@ const security = require('./security');
 const entry = require('./entry');
 const aimem = require('./aimemory');
 const websearch = require('./websearch');
+const aiquota = require('./aiquota');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -116,7 +117,7 @@ async function directGemini(p, timeoutMs) {
     // 來源:groundingMetadata.groundingChunks[].web.{uri,title};只收 http(s)、去重、最多 4 個
     const gm = cand.groundingMetadata || {}; const seen = new Set(); const sources = [];
     for (const c of gm.groundingChunks || []) { const w = c.web; if (w && /^https?:\/\//.test(w.uri || '') && !seen.has(w.uri)) { seen.add(w.uri); sources.push({ uri: w.uri, title: String(w.title || '').slice(0, 60) }); } }
-    return { ok: true, text: isProbe ? '' : parts.filter((x) => !x.thought).map((x) => x.text || '').join('').trim(), searched: searched && !!(gm.webSearchQueries && gm.webSearchQueries.length), sources: sources.slice(0, 4) };
+    return { ok: true, text: isProbe ? '' : parts.filter((x) => !x.thought).map((x) => x.text || '').join('').trim(), searched: searched && !!(gm.webSearchQueries && gm.webSearchQueries.length), sources: sources.slice(0, 4), tokens: (j.usageMetadata && j.usageMetadata.totalTokenCount) || 0 };
   }
   const e = new Error('bad_action'); e.status = 'relay400'; throw e;
 }
@@ -139,7 +140,8 @@ async function listTextModels() {
   return j.models;
 }
 // 實測呼叫一次,回傳 { ok, ms, note }
-async function probeModel(name) {
+async function probeModel(name) { const r = await probeModelRaw(name); aiquota.setStatus(name, r); if (!r.ok && /額度/.test(r.note || '')) cooldown.set(name, Date.now() + 60000); else if (r.ok) cooldown.delete(name); return r; }
+async function probeModelRaw(name) {
   const t = Date.now();
   try {
     const j = await relay({ action: 'probe', model: name }, 20000);
@@ -162,10 +164,17 @@ const COOLDOWN = { 429: 60000, 503: 30000, 500: 30000, 404: 600000, timeout: 300
 const rotatable = (e) => e.status === 429 || e.status === 503 || e.status === 500 || e.status === 404 || e.status === 'network' || e.status === 'empty' || String(e.status).startsWith('relay5');
 const coolKey = (e) => (e.status === 'network' ? 'timeout' : e.status === 'empty' ? 'empty' : String(e.status).startsWith('relay5') ? 503 : e.status);
 async function chatOnce(model, userText, ctx = {}) {
+  let j;
+  try { j = await chatOnceRaw(model, userText, ctx); }
+  catch (e) { aiquota.record(model, e.status || 'other'); throw e; }
+  aiquota.record(model, j.ok ? 'ok' : (j.status || 'other'), j.tokens);
+  return j;
+}
+async function chatOnceRaw(model, userText, ctx = {}) {
   const j = await relay({ action: 'chat', model, text: userText, persona: ctx.persona || PERSONA, history: ctx.history, search: ctx.search }, ATTEMPT_MS);
   if (!j.ok) { const e = new Error(j.message || 'gemini error'); e.status = j.message === 'empty_response' ? 'empty' : j.status; throw e; }
-  if (j.blocked) return { text: '該來信內容未通過審查,書記處拒絕處理。' };
-  return { text: j.text || '(書記處沉默不語)', searched: !!j.searched, sources: j.sources || [] };
+  if (j.blocked) return { ok: true, text: '該來信內容未通過審查,書記處拒絕處理。', tokens: j.tokens || 0 };
+  return { ok: true, text: j.text || '(書記處沉默不語)', searched: !!j.searched, sources: j.sources || [], tokens: j.tokens || 0 };
 }
 // 依序嘗試清單中的模型。回傳 { text, model, tried }(model 為實際成功的那個);全部失敗則丟出最後一個錯誤,並附上 tried。
 async function chat(models, userText, now = Date.now, onAttempt = null, ctx = {}) {
@@ -217,12 +226,15 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('model_remove').setDescription('從輪替清單移除模型')
         .addStringOption((o) => o.setName('model').setDescription('要移除的模型').setRequired(true).setAutocomplete(true)))
       .addSubcommand((s) => s.setName('model_order').setDescription('查看輪替順序與各模型目前狀態'))
+      .addSubcommand((s) => s.setName('quota_channel').setDescription('設定額度報告頻道(Bot 會維護一則自動更新的報告)')
+        .addChannelOption((o) => o.setName('channel').setDescription('報告頻道').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true)))
+      .addSubcommand((s) => s.setName('quota_off').setDescription('停止額度報告(不刪除已發的訊息)'))
+      .addSubcommand((s) => s.setName('quota_now').setDescription('立刻實測所有模型並更新報告'))
       .addSubcommand((s) => s.setName('search').setDescription('開關 AI 聯網(查維基百科、新聞、天氣)')
         .addBooleanOption((o) => o.setName('on').setDescription('true=開啟、false=關閉').setRequired(true))),
     new SlashCommandBuilder().setName('memory').setDescription('管理書記處 AI 記得關於你的事(只影響你自己)')
       .setDMPermission(false)
       .addSubcommand((s) => s.setName('list').setDescription('查看 AI 記住了你的哪些事'))
-      .addSubcommand((s) => s.setName('add').setDescription('讓 AI 記住一件事').addStringOption((o) => o.setName('text').setDescription('要記住的內容(最多 200 字)').setRequired(true).setMaxLength(200)))
       .addSubcommand((s) => s.setName('forget').setDescription('刪除一條記憶').addIntegerOption((o) => o.setName('number').setDescription('編號(用 /memory list 查看)').setRequired(true).setMinValue(1).setMaxValue(20)))
       .addSubcommand((s) => s.setName('clear').setDescription('清除 AI 關於你的所有記憶'))
       .addSubcommand((s) => s.setName('reset_chat').setDescription('清除目前頻道的短期對話記憶(僅限管理頻道權限者)')),
@@ -383,6 +395,43 @@ async function handleEntryCommand(it, client) {
   }
 }
 
+// ── 額度報告 ──
+// Gemini 沒有提供「剩餘額度」的 API。這裡顯示:① 對每個模型實測的「現在可不可用」(429=額度已滿) ② 本地統計的今日/7 日用量。
+const PROBE_EVERY = 10 * 60 * 1000;
+function buildQuotaEmbed() {
+  const cfg = getConfig(); const now = Date.now();
+  const e = new EmbedBuilder().setColor(0xb71c1c).setTitle('📊 書記處 AI 模型額度報告').setTimestamp(now);
+  e.setDescription(`AI:${AI_ENABLED ? '啟用' : '暫停'}|聯網:${cfg.search ? '開' : '關'}|輪替順序依下列編號\n⚠ Google 不提供剩餘額度 API,「狀態」是每 10 分鐘實測一次的結果,「用量」是本 Bot 自己的統計(不含其他程式用掉的額度)。`);
+  cfg.models.forEach((m, i) => {
+    const st = aiquota.stateOf(m, (cooldown.get(m) || 0) - now); const t = aiquota.today(m), w = aiquota.week(m); const last = t.last;
+    const probe = aiquota.getStatus(m);
+    e.addFields({ name: `${i + 1}. ${m}${i === 0 ? '(首選)' : '(備援)'}`.slice(0, 250), value: (
+      `${st.icon} ${st.text}${probe ? `(實測 <t:${Math.floor(probe.at / 1000)}:R>)` : ''}\n` +
+      `今日:成功 **${t.ok}**|額度滿 ${t.e429}|過載 ${t.e503}|逾時 ${t.timeout}|其他 ${t.other}|約 ${t.tokens.toLocaleString()} tokens\n` +
+      `近 7 日:成功 ${w.ok}|額度滿 ${w.e429}|約 ${w.tokens.toLocaleString()} tokens` +
+      (last && last.status !== 'ok' ? `\n最近一次失敗:${last.status}(<t:${Math.floor(last.at / 1000)}:R>)` : '')).slice(0, 1000), inline: false });
+  });
+  e.setFooter({ text: '每 10 分鐘自動更新|🟢可用 🔴額度已滿 🟠過載/逾時 ⏸冷卻中 ⚪尚未探測' });
+  return e;
+}
+let quotaBusy = false;
+async function refreshQuotaReport(client, { probe = true } = {}) {
+  if (quotaBusy) return { ok: false, why: '更新中' }; quotaBusy = true;
+  try {
+    const st = aiquota.reportState(); if (!st.channelId) return { ok: false, why: '尚未設定報告頻道' };
+    if (probe && AI_ENABLED && AI_READY) await Promise.allSettled(getConfig().models.map((m) => probeModel(m)));
+    const ch = await client.channels.fetch(st.channelId).catch(() => null);
+    if (!ch || !ch.isTextBased()) return { ok: false, why: '找不到報告頻道' };
+    const payload = { embeds: [buildQuotaEmbed()], allowedMentions: { parse: [] } };
+    let msg = null;
+    if (st.messageId) msg = await ch.messages.fetch({ message: st.messageId, force: true }).catch(() => null);
+    if (msg && msg.author.id === client.user.id) await msg.edit(payload);
+    else { msg = await ch.send(payload); aiquota.setReport({ messageId: msg.id }); }
+    return { ok: true, id: msg.id };
+  } catch (e) { console.error('[Quota] 更新報告失敗:', e.message); return { ok: false, why: e.message }; }
+  finally { quotaBusy = false; }
+}
+
 function startBot() {
   // 同一個 token 只能有一個 gateway session。官網主機(Render)設 BOT_ENABLED=0,
   // 只保留 REST 權限查詢;Bot 由另一台主機(例如 Hugging Face Space)負責,兩邊才不會互踢。
@@ -417,6 +466,8 @@ function startBot() {
       await step('HTTP 無金鑰', async () => { const x = await fetch(`https://${host}/v1beta/models`, { signal: AbortSignal.timeout(10000) }); return 'status ' + x.status; });
       await step('HTTP 讀 discord', async () => { const x = await fetch('https://discord.com/api/v10/gateway', { signal: AbortSignal.timeout(10000) }); return 'status ' + x.status; });
     }).catch(() => {});
+    const qt = setInterval(() => refreshQuotaReport(client).catch(() => {}), PROBE_EVERY); qt.unref();
+    setTimeout(() => refreshQuotaReport(client).catch(() => {}), 15000).unref();
     try {
       const c = entry.cur(); let fixed = 0;
       for (const a of Object.values(c.apps)) if (a.status === 'deciding') { a.status = 'pending'; fixed++; }
@@ -432,8 +483,7 @@ function startBot() {
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
       if (it.isChatInputCommand() && it.commandName === 'memory') {
         const sub = it.options.getSubcommand(); const uid = it.user.id; const NOMENT = { parse: [] };
-        if (sub === 'list') { const m = aimem.get(uid); return it.reply({ content: m.length ? `AI 記得關於你的 ${m.length} 件事:\n${m.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\n\n(只有你自己看得到,也只會用在你自己的對話。)` : '書記處檔案裡沒有關於你的記錄。用 `/memory add` 或對機器人說「記住:…」。', flags: EPHEMERAL, allowedMentions: NOMENT }); }
-        if (sub === 'add') { const r = await aimem.add(uid, it.options.getString('text')); return it.reply({ content: r.ok ? `已記入檔案(第 ${r.count} 條)。` : `無法記錄:${r.why}。`, flags: EPHEMERAL }); }
+        if (sub === 'list') { const m = aimem.get(uid); return it.reply({ content: m.length ? `AI 記得關於你的 ${m.length} 件事:\n${m.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\n\n(只有你自己看得到,也只會用在你自己的對話。)` : '書記處檔案裡沒有關於你的記錄。對機器人說「記住:…」,它就會記下來。', flags: EPHEMERAL, allowedMentions: NOMENT }); }
         if (sub === 'forget') { const r = await aimem.forget(uid, it.options.getInteger('number')); return it.reply({ content: r.ok ? `已刪除:「${r.text}」` : '編號不存在,請用 `/memory list` 查看。', flags: EPHEMERAL, allowedMentions: NOMENT }); }
         if (sub === 'clear') { const n = await aimem.clear(uid); return it.reply({ content: n ? `已清除你的 ${n} 條記憶。` : '你沒有任何記憶。', flags: EPHEMERAL }); }
         if (sub === 'reset_chat') {
@@ -501,6 +551,19 @@ function startBot() {
       if (sub === 'status') {
         return it.reply({ content: `AI 狀態:${AI_ENABLED ? '**啟用**' : '**暫停中**(未設 AI_ENABLED=1)'}\n輪替順序(失敗/逾時 ${ATTEMPT_MS / 1000} 秒自動換下一個):\n${fmtOrder()}\n預設模型:\`${DEFAULT_MODEL}\`\n聯網搜尋:${getConfig().search ? '開' : '關'}`, flags: EPHEMERAL });
       }
+      if (sub === 'quota_channel') {
+        await it.deferReply({ flags: EPHEMERAL }); const ch = it.options.getChannel('channel');
+        const p = ch.permissionsFor(it.guild.members.me);
+        if (!p || !p.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) return it.editReply(`❌ Bot 在 <#${ch.id}> 沒有 檢視頻道/發送訊息/嵌入連結 權限。`);
+        const old = aiquota.reportState(); const moved = old.channelId && old.channelId !== ch.id;
+        if (moved && old.messageId) { const oc = await client.channels.fetch(old.channelId).catch(() => null); if (oc) await oc.messages.delete(old.messageId).catch(() => {}); }
+        aiquota.setReport({ channelId: ch.id, messageId: moved ? null : old.messageId });
+        const r = await refreshQuotaReport(client);
+        const everyone = ch.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
+        return it.editReply((r.ok ? `✅ 已在 <#${ch.id}> 建立額度報告,之後每 10 分鐘自動更新同一則訊息。` : `⚠ 已儲存頻道,但報告更新失敗:${r.why}`) + (everyone ? '\n⚠ 這個頻道所有人都看得到,報告會顯示模型名稱與用量,建議限管理層可見。' : ''));
+      }
+      if (sub === 'quota_off') { aiquota.setReport({ channelId: null }); return it.reply({ content: '已停止額度報告(原訊息保留,不再更新)。', flags: EPHEMERAL }); }
+      if (sub === 'quota_now') { await it.deferReply({ flags: EPHEMERAL }); const r = await refreshQuotaReport(client); return it.editReply(r.ok ? '✅ 已實測並更新報告。' : `❌ ${r.why}`); }
       if (sub === 'search') { const on = it.options.getBoolean('on'); await setConfig({ search: on }); return it.reply({ content: `AI 聯網搜尋已${on ? '開啟' : '關閉'}。`, flags: EPHEMERAL }); }
       if (sub === 'model_order') {
         return it.reply({ content: `輪替順序:\n${fmtOrder()}\n\n429 額度用盡冷卻 60 秒、過載/逾時 30 秒、下架 10 分鐘,冷卻中的模型會被跳過;全部都在冷卻時會強制重試一輪。`, flags: EPHEMERAL });
