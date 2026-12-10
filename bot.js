@@ -7,6 +7,7 @@ const entry = require('./entry');
 const aimem = require('./aimemory');
 const websearch = require('./websearch');
 const aiquota = require('./aiquota');
+const aipanel = require('./aipanel');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -260,7 +261,7 @@ function friendlyError(e, model, tried) {
   if (e.status === 'badkey') return 'AI 金鑰不符,請管理員確認 GEMINI_API_KEY。';
   if (e.status === 429) return `AI 的免費額度暫時用盡${n},請稍後再試。`;
   if (e.status === 503 || e.status === 500) return `AI 目前過載${n},請稍後再試。`;
-  if (e.status === 404) return `設定的模型不存在或已下架${n}。擁有者可用 \`/ai model_list\` 查看可用模型。`;
+  if (e.status === 404) return `設定的模型不存在或已下架${n}。擁有者可用 \`/ai models\` 查看並調整模型。`;
   if (e.status === 'network' || e.status === 'empty' || String(e.status).startsWith('relay')) return `AI 暫時無法回應${n},請稍後再試。`;
   if (e.status === 400 || e.status === 403) return `模型 \`${model}\` 拒絕了請求(${e.status}),可能金鑰無權限或模型不支援。`;
   return `書記處通訊受到干擾(${e.status || e.name})。`;
@@ -272,14 +273,7 @@ async function registerCommands() {
       // 入口對所有人開放(設為 '0' 會連機器人擁有者自己都看不到);實際執行時一律驗證「機器人擁有者」,其他人只會收到拒絕訊息
       .setDMPermission(false)
       .addSubcommand((s) => s.setName('status').setDescription('查看目前使用的 AI 模型'))
-      .addSubcommand((s) => s.setName('model_list').setDescription('偵測可用的 Gemini 文字模型並實測是否能用'))
-      .addSubcommand((s) => s.setName('model_set').setDescription('設為首選模型(排在輪替清單第一位)')
-        .addStringOption((o) => o.setName('model').setDescription('模型名稱(可輸入關鍵字搜尋)').setRequired(true).setAutocomplete(true)))
-      .addSubcommand((s) => s.setName('model_add').setDescription('加入備援模型(首選失敗時依序輪替,最多 6 個)')
-        .addStringOption((o) => o.setName('model').setDescription('模型名稱').setRequired(true).setAutocomplete(true)))
-      .addSubcommand((s) => s.setName('model_remove').setDescription('從輪替清單移除模型')
-        .addStringOption((o) => o.setName('model').setDescription('要移除的模型').setRequired(true).setAutocomplete(true)))
-      .addSubcommand((s) => s.setName('model_order').setDescription('查看輪替順序與各模型目前狀態'))
+      .addSubcommand((s) => s.setName('models').setDescription('互動面板:瀏覽 Gemini/NVIDIA 模型、調整輪替順序(首選/備援/上下移/移除/測試)'))
       .addSubcommand((s) => s.setName('quota_channel').setDescription('設定額度報告頻道(Bot 會維護一則自動更新的報告)')
         .addChannelOption((o) => o.setName('channel').setDescription('報告頻道').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true)))
       .addSubcommand((s) => s.setName('quota_off').setDescription('停止額度報告(不刪除已發的訊息)'))
@@ -495,6 +489,26 @@ async function refreshQuotaReport(client, { probe = false, force = false } = {})
   finally { quotaBusy = false; }
 }
 
+// 面板依賴(清單快取 10 分鐘;瀏覽/翻頁/切換供應商不會重打 API)
+let allCache = { at: 0, list: [] };
+async function listAllCached() {
+  if (Date.now() - allCache.at < 10 * 60 * 1000 && allCache.list.length) return allCache.list;
+  const cfgModels = getConfig().models;
+  const list = await listTextModels().catch((e) => { if (allCache.list.length) return allCache.list; throw e; });
+  // 輪替清單裡的模型即使 API 沒列出(例如暫時下架)也要看得到,才能移除
+  allCache = { at: Date.now(), list: [...new Set([...list, ...cfgModels])].sort() }; return allCache.list;
+}
+function panelDeps(client) {
+  return {
+    max: MAX_MODELS, hasNvidia: !!NVIDIA_KEY,
+    listAll: listAllCached, getModels: () => getConfig().models,
+    setModels: async (models) => { const cur = getConfig(); await setConfig({ models, model: models[0] }); for (const m of models) if (!cur.models.includes(m)) cooldown.delete(m); },
+    stateOf: (m) => aiquota.stateOf(m, (cooldown.get(m) || 0) - Date.now()),
+    probe: (m) => probeModel(m),
+    isOwner: (uid) => isBotOwner(client, uid),
+  };
+}
+
 function startBot() {
   // 同一個 token 只能有一個 gateway session。官網主機(Render)設 BOT_ENABLED=0,
   // 只保留 REST 權限查詢;Bot 由另一台主機(例如 Hugging Face Space)負責,兩邊才不會互踢。
@@ -504,10 +518,6 @@ function startBot() {
 
   // 模型名稱快取(供自動完成)
   let modelCache = { at: 0, list: [] };
-  const cachedModels = async () => {
-    if (Date.now() - modelCache.at < 5 * 60 * 1000 && modelCache.list.length) return modelCache.list;
-    modelCache = { at: Date.now(), list: await listTextModels() }; return modelCache.list;
-  };
 
   client.on('clientReady', async () => {      // on 而非 once:自動重連/重新登入後也要更新狀態
     health.ready = true; health.readyAt = Date.now(); health.lastEventAt = Date.now();
@@ -544,6 +554,7 @@ function startBot() {
     health.lastEventAt = Date.now();
     if (it.isChatInputCommand && it.isChatInputCommand()) guardInteraction(it);
     try {
+      if ((it.isButton() || it.isStringSelectMenu() || it.isModalSubmit()) && String(it.customId || '').startsWith('aim:') && (await aipanel.handle(it, panelDeps(client)))) return;
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
       if (it.isChatInputCommand() && it.commandName === 'memory') {
         const sub = it.options.getSubcommand(); const uid = it.user.id; const NOMENT = { parse: [] };
@@ -592,13 +603,6 @@ function startBot() {
           return it.editReply({ embeds: [e] });
         }
       }
-      if (it.isAutocomplete() && it.commandName === 'ai') {
-        if (!AI_ENABLED) return it.respond([]); // 暫停時不打任何外部服務
-        if (!(await isBotOwner(client, it.user.id))) return it.respond([]);
-        const q = String(it.options.getFocused() || '').toLowerCase();
-        let list = []; try { list = it.options.getSubcommand() === 'model_remove' ? getConfig().models : await cachedModels(); } catch {}
-        return it.respond(list.filter((m) => m.includes(q)).slice(0, 25).map((m) => ({ name: m, value: m })));
-      }
       if (!it.isChatInputCommand() || it.commandName !== 'ai') return;
 
       // 權限:僅機器人擁有者(伺服器管理員也不行)
@@ -635,46 +639,10 @@ function startBot() {
         return it.editReply(r.ok ? (r.probed ? `✅ 已實測 ${n} 個模型(消耗 ${n} 次請求)並更新報告。` : '✅ 已重畫報告(未呼叫 Gemini,沒有耗額度;狀態來自上次實測與真實對話)。') : `❌ ${r.why}`);
       }
       if (sub === 'search') { const on = it.options.getBoolean('on'); await setConfig({ search: on }); return it.reply({ content: `AI 聯網搜尋已${on ? '開啟' : '關閉'}。`, flags: EPHEMERAL }); }
-      if (sub === 'model_order') {
-        return it.reply({ content: `輪替順序:\n${fmtOrder()}\n\n429 額度用盡冷卻 60 秒、過載/逾時 30 秒、下架 10 分鐘,冷卻中的模型會被跳過;全部都在冷卻時會強制重試一輪。`, flags: EPHEMERAL });
-      }
-      if (sub === 'model_list') {
+      if (sub === 'models') {
         await it.deferReply({ flags: EPHEMERAL });
-        const models = await listTextModels();
-        if (!models.length) return it.editReply('取不到模型清單(金鑰無效或 Gemini API 異常)。');
-        const results = [];
-        for (let i = 0; i < models.length; i += 7) { // 每批 7 個並行實測
-          results.push(...await Promise.all(models.slice(i, i + 7).map(async (m) => [m, await probeModel(m)])));
-        }
-        const cur = getConfig().models;
-        const ok = results.filter(([, r]) => r.ok), bad = results.filter(([, r]) => !r.ok);
-        let msg = `**可用(實測成功)${ok.length} 個:**\n` + (ok.map(([m, r]) => `${m === cur ? '▶' : '•'} \`${m}\` ${(r.ms / 1000).toFixed(1)}s`).join('\n') || '無');
-        if (bad.length) msg += `\n\n**清單有列但不可用 ${bad.length} 個:**\n` + bad.map(([m, r]) => `• \`${m}\` ${r.note}`).join('\n');
-        msg += `\n\n用 \`/ai model_set\` 切換。(▶ 為目前使用中;實測只代表此刻狀態)`;
-        return it.editReply(msg.slice(0, 1990));
-      }
-      if (sub === 'model_set' || sub === 'model_add' || sub === 'model_remove') {
-        await it.deferReply({ flags: EPHEMERAL });
-        const name = it.options.getString('model').trim().replace(/^models\//, '');
-        const cur = getConfig().models;
-        if (sub === 'model_remove') {
-          if (!cur.includes(name)) return it.editReply(`清單裡沒有 \`${name}\`。目前順序:\n${fmtOrder()}`);
-          if (cur.length === 1) return it.editReply('清單只剩一個模型,不能移除(至少要保留一個)。');
-          await setConfig({ models: cur.filter((m) => m !== name) }); cooldown.delete(name);
-          return it.editReply(`已移除 \`${name}\`。目前順序:\n${fmtOrder()}`);
-        }
-        const models = await listTextModels();
-        if (!models.includes(name)) return it.editReply(`找不到模型 \`${name}\`。請從選單挑選,或先用 \`/ai model_list\` 查看。`);
-        const r = await probeModel(name);
-        if (!r.ok) return it.editReply(`模型 \`${name}\` 目前不可用(${r.note}),未變更設定。`);
-        if (sub === 'model_set') {
-          await setConfig({ models: [name, ...cur.filter((m) => m !== name)].slice(0, MAX_MODELS) }); cooldown.delete(name);
-          return it.editReply(`已將 \`${name}\` 設為首選(實測 ${(r.ms / 1000).toFixed(1)}s)。目前順序:\n${fmtOrder()}`);
-        }
-        if (cur.includes(name)) return it.editReply(`\`${name}\` 已在清單裡。目前順序:\n${fmtOrder()}`);
-        if (cur.length >= MAX_MODELS) return it.editReply(`輪替清單最多 ${MAX_MODELS} 個,請先用 \`/ai model_remove\` 移除一個。`);
-        await setConfig({ models: [...cur, name] });
-        return it.editReply(`已加入備援 \`${name}\`(實測 ${(r.ms / 1000).toFixed(1)}s)。目前順序:\n${fmtOrder()}`);
+        if (!AI_READY) return it.editReply('尚未設定任何 AI 金鑰(GEMINI_API_KEY 或 NVIDIA_API_KEY)。');
+        return aipanel.open(it, panelDeps(client));
       }
     } catch (e) {
       console.error('[Bot interaction]', e);
