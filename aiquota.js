@@ -23,7 +23,7 @@ function record(model, status, tokens = 0) {
   prune(d); save(d);
 }
 // 記錄探測結果(即時狀態)
-function setStatus(model, r) { const d = load(); d.status[model] = { at: Date.now(), ok: !!r.ok, ms: r.ms || 0, note: r.note || '' }; save(d); }
+function setStatus(model, r) { const d = load(); d.status[model] = { at: Date.now(), ok: !!r.ok, ms: r.ms || 0, note: r.note || '', live: !!r.live }; save(d); }
 const getStatus = (model) => (load().status || {})[model] || null;
 const today = (model) => (load().days[day()] || {})[model] || { ok: 0, e429: 0, e503: 0, timeout: 0, other: 0, tokens: 0, last: null };
 const week = (model) => { const d = load(); let t = { ok: 0, e429: 0, tokens: 0 }; for (const k of Object.keys(d.days)) { const b = (d.days[k] || {})[model]; if (b) { t.ok += b.ok; t.e429 += b.e429; t.tokens += b.tokens; } } return t; };
@@ -35,7 +35,8 @@ function stateOf(model, cooldownLeftMs) {
   const s = getStatus(model);
   if (cooldownLeftMs > 0) return { icon: '⏸', text: `冷卻中 ${Math.ceil(cooldownLeftMs / 1000)}s` };
   if (!s) return { icon: '⚪', text: '尚未探測' };
-  if (s.ok) return { icon: '🟢', text: `可用 ${(s.ms / 1000).toFixed(1)}s` };
-  return { icon: s.note.includes('額度') ? '🔴' : '🟠', text: s.note || '不可用' };
+  const src = s.live ? '真實對話' : '定時實測';
+  if (s.ok) return { icon: '🟢', text: `可用 ${(s.ms / 1000).toFixed(1)}s(${src})` };
+  return { icon: (s.note || '').includes('額度') ? '🔴' : '🟠', text: `${s.note || '不可用'}(${src})` };
 }
 module.exports = { record, setStatus, getStatus, today, week, reportState, setReport, stateOf, day };

@@ -163,11 +163,14 @@ const cooldown = new Map();        // 模型 → 冷卻到何時(期間直接跳
 const COOLDOWN = { 429: 60000, 503: 30000, 500: 30000, 404: 600000, timeout: 30000, empty: 15000 };
 const rotatable = (e) => e.status === 429 || e.status === 503 || e.status === 500 || e.status === 404 || e.status === 'network' || e.status === 'empty' || String(e.status).startsWith('relay5');
 const coolKey = (e) => (e.status === 'network' ? 'timeout' : e.status === 'empty' ? 'empty' : String(e.status).startsWith('relay5') ? 503 : e.status);
+// 真實對話結果 → 狀態備註(與探測的文字一致,報告才不會同一個模型出現兩種說法)
+const liveNote = (st, msg) => (st === 404 ? '已下架/不開放' : st === 429 ? '額度為 0 或已滿' : (st === 503 || st === 500 || String(st).startsWith('relay5')) ? '暫時過載' : st === 'network' ? '逾時無回應(多半過載)' : st === 'empty' || msg === 'empty_response' ? '回應為空' : `錯誤 ${st || ''}`);
 async function chatOnce(model, userText, ctx = {}) {
-  let j;
+  let j; const t0 = Date.now();
   try { j = await chatOnceRaw(model, userText, ctx); }
-  catch (e) { aiquota.record(model, e.status || 'other'); throw e; }
+  catch (e) { aiquota.record(model, e.status || 'other'); aiquota.setStatus(model, { ok: false, ms: Date.now() - t0, live: true, note: liveNote(e.status, e.message) }); throw e; }
   aiquota.record(model, j.ok ? 'ok' : (j.status || 'other'), j.tokens);
+  aiquota.setStatus(model, j.ok ? { ok: true, ms: Date.now() - t0, live: true } : { ok: false, ms: Date.now() - t0, live: true, note: liveNote(j.status, j.message) });
   return j;
 }
 async function chatOnceRaw(model, userText, ctx = {}) {
@@ -229,7 +232,8 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('quota_channel').setDescription('設定額度報告頻道(Bot 會維護一則自動更新的報告)')
         .addChannelOption((o) => o.setName('channel').setDescription('報告頻道').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true)))
       .addSubcommand((s) => s.setName('quota_off').setDescription('停止額度報告(不刪除已發的訊息)'))
-      .addSubcommand((s) => s.setName('quota_now').setDescription('立刻實測所有模型並更新報告'))
+      .addSubcommand((s) => s.setName('quota_now').setDescription('立刻重畫額度報告(預設不耗額度;選 probe 才會實測所有模型)')
+        .addBooleanOption((o) => o.setName('probe').setDescription('true=實測每個模型(每個耗 1 次請求,5 分鐘內只能一次)')))
       .addSubcommand((s) => s.setName('search').setDescription('開關 AI 聯網(查維基百科、新聞、天氣)')
         .addBooleanOption((o) => o.setName('on').setDescription('true=開啟、false=關閉').setRequired(true))),
     new SlashCommandBuilder().setName('memory').setDescription('管理書記處 AI 記得關於你的事(只影響你自己)')
@@ -397,11 +401,14 @@ async function handleEntryCommand(it, client) {
 
 // ── 額度報告 ──
 // Gemini 沒有提供「剩餘額度」的 API。這裡顯示:① 對每個模型實測的「現在可不可用」(429=額度已滿) ② 本地統計的今日/7 日用量。
-const PROBE_EVERY = 10 * 60 * 1000;
+const PROBE_EVERY = 60 * 60 * 1000;                 // 每小時實測一次(最多 6 個模型 × 24 = 144 次/天)
+const REFRESH_EVERY = 5 * 60 * 1000;                // 報告畫面每 5 分鐘重畫一次(只讀本地狀態,不呼叫 Gemini)
+const MIN_PROBE_GAP = 50 * 60 * 1000;               // 距上次探測不到 50 分鐘就不再探測(防重啟/手動連按)
+let lastProbeAt = 0;
 function buildQuotaEmbed() {
   const cfg = getConfig(); const now = Date.now();
   const e = new EmbedBuilder().setColor(0xb71c1c).setTitle('📊 書記處 AI 模型額度報告').setTimestamp(now);
-  e.setDescription(`AI:${AI_ENABLED ? '啟用' : '暫停'}|聯網:${cfg.search ? '開' : '關'}|輪替順序依下列編號\n⚠ Google 不提供剩餘額度 API,「狀態」是每 10 分鐘實測一次的結果,「用量」是本 Bot 自己的統計(不含其他程式用掉的額度)。`);
+  e.setDescription(`AI:${AI_ENABLED ? '啟用' : '暫停'}|聯網:${cfg.search ? '開' : '關'}|輪替順序依下列編號\n⚠ Google 不提供剩餘額度 API,「狀態」每小時實測一次,並依每次真實對話結果即時修正;「用量」是本 Bot 自己的統計(不含其他程式用掉的額度)。`);
   cfg.models.forEach((m, i) => {
     const st = aiquota.stateOf(m, (cooldown.get(m) || 0) - now); const t = aiquota.today(m), w = aiquota.week(m); const last = t.last;
     const probe = aiquota.getStatus(m);
@@ -411,15 +418,20 @@ function buildQuotaEmbed() {
       `近 7 日:成功 ${w.ok}|額度滿 ${w.e429}|約 ${w.tokens.toLocaleString()} tokens` +
       (last && last.status !== 'ok' ? `\n最近一次失敗:${last.status}(<t:${Math.floor(last.at / 1000)}:R>)` : '')).slice(0, 1000), inline: false });
   });
-  e.setFooter({ text: '每 10 分鐘自動更新|🟢可用 🔴額度已滿 🟠過載/逾時 ⏸冷卻中 ⚪尚未探測' });
+  e.setFooter({ text: '每 5 分鐘重畫、每小時實測|🟢可用 🔴額度已滿 🟠過載/逾時 ⏸冷卻中 ⚪尚未探測' });
   return e;
 }
 let quotaBusy = false;
-async function refreshQuotaReport(client, { probe = true } = {}) {
+async function refreshQuotaReport(client, { probe = false, force = false } = {}) {
   if (quotaBusy) return { ok: false, why: '更新中' }; quotaBusy = true;
   try {
     const st = aiquota.reportState(); if (!st.channelId) return { ok: false, why: '尚未設定報告頻道' };
-    if (probe && AI_ENABLED && AI_READY) await Promise.allSettled(getConfig().models.map((m) => probeModel(m)));
+    // 探測會消耗免費額度,所以:只在 probe=true 時做;且距上次探測不足 MIN_PROBE_GAP 就略過(除非 force)
+    let probed = false;
+    if (probe && AI_ENABLED && AI_READY && (force || Date.now() - lastProbeAt >= MIN_PROBE_GAP)) {
+      lastProbeAt = Date.now(); probed = true;
+      await Promise.allSettled(getConfig().models.map((m) => probeModel(m)));
+    }
     const ch = await client.channels.fetch(st.channelId).catch(() => null);
     if (!ch || !ch.isTextBased()) return { ok: false, why: '找不到報告頻道' };
     const payload = { embeds: [buildQuotaEmbed()], allowedMentions: { parse: [] } };
@@ -427,7 +439,7 @@ async function refreshQuotaReport(client, { probe = true } = {}) {
     if (st.messageId) msg = await ch.messages.fetch({ message: st.messageId, force: true }).catch(() => null);
     if (msg && msg.author.id === client.user.id) await msg.edit(payload);
     else { msg = await ch.send(payload); aiquota.setReport({ messageId: msg.id }); }
-    return { ok: true, id: msg.id };
+    return { ok: true, id: msg.id, probed };
   } catch (e) { console.error('[Quota] 更新報告失敗:', e.message); return { ok: false, why: e.message }; }
   finally { quotaBusy = false; }
 }
@@ -454,7 +466,7 @@ function startBot() {
     console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (GEMINI_KEY ? '啟用(直連 Gemini)' : RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_API_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
     await registerCommands();
     // 啟動時只做一次 Gemini 連通性探測並印在日誌(不論 AI 是否啟用,不回應任何人),方便確認這台主機的出口 IP 是否被 Gemini 接受
-    if (GEMINI_KEY) probeModel(DEFAULT_MODEL).then(async (r) => {
+    if (GEMINI_KEY && !aiquota.getStatus(DEFAULT_MODEL)) probeModel(DEFAULT_MODEL).then(async (r) => {
       console.log(`[Bot] Gemini 連通性探測(${DEFAULT_MODEL}):${r.ok ? '成功 ' + r.ms + 'ms' : '失敗 ' + r.note}`);
       if (r.ok) return;
       // 失敗時逐層診斷(只印狀態,不含金鑰):DNS → TCP → TLS → HTTP(不帶金鑰)
@@ -466,8 +478,9 @@ function startBot() {
       await step('HTTP 無金鑰', async () => { const x = await fetch(`https://${host}/v1beta/models`, { signal: AbortSignal.timeout(10000) }); return 'status ' + x.status; });
       await step('HTTP 讀 discord', async () => { const x = await fetch('https://discord.com/api/v10/gateway', { signal: AbortSignal.timeout(10000) }); return 'status ' + x.status; });
     }).catch(() => {});
-    const qt = setInterval(() => refreshQuotaReport(client).catch(() => {}), PROBE_EVERY); qt.unref();
-    setTimeout(() => refreshQuotaReport(client).catch(() => {}), 15000).unref();
+    const qt = setInterval(() => refreshQuotaReport(client).catch(() => {}), REFRESH_EVERY); qt.unref();                      // 重畫:不耗額度
+    const qp = setInterval(() => refreshQuotaReport(client, { probe: true }).catch(() => {}), PROBE_EVERY); qp.unref();       // 每小時實測
+    setTimeout(() => refreshQuotaReport(client).catch(() => {}), 15000).unref();                                              // 啟動:只重畫,沿用上次狀態
     try {
       const c = entry.cur(); let fixed = 0;
       for (const a of Object.values(c.apps)) if (a.status === 'deciding') { a.status = 'pending'; fixed++; }
@@ -560,10 +573,16 @@ function startBot() {
         aiquota.setReport({ channelId: ch.id, messageId: moved ? null : old.messageId });
         const r = await refreshQuotaReport(client);
         const everyone = ch.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
-        return it.editReply((r.ok ? `✅ 已在 <#${ch.id}> 建立額度報告,之後每 10 分鐘自動更新同一則訊息。` : `⚠ 已儲存頻道,但報告更新失敗:${r.why}`) + (everyone ? '\n⚠ 這個頻道所有人都看得到,報告會顯示模型名稱與用量,建議限管理層可見。' : ''));
+        return it.editReply((r.ok ? `✅ 已在 <#${ch.id}> 建立額度報告,之後每 5 分鐘重畫同一則訊息,模型每小時實測一次(並依真實對話即時修正)。` : `⚠ 已儲存頻道,但報告更新失敗:${r.why}`) + (everyone ? '\n⚠ 這個頻道所有人都看得到,報告會顯示模型名稱與用量,建議限管理層可見。' : ''));
       }
       if (sub === 'quota_off') { aiquota.setReport({ channelId: null }); return it.reply({ content: '已停止額度報告(原訊息保留,不再更新)。', flags: EPHEMERAL }); }
-      if (sub === 'quota_now') { await it.deferReply({ flags: EPHEMERAL }); const r = await refreshQuotaReport(client); return it.editReply(r.ok ? '✅ 已實測並更新報告。' : `❌ ${r.why}`); }
+      if (sub === 'quota_now') {
+        await it.deferReply({ flags: EPHEMERAL }); const wantProbe = it.options.getBoolean('probe') === true;
+        if (wantProbe && Date.now() - lastProbeAt < 5 * 60 * 1000) return it.editReply(`⏳ 5 分鐘內剛實測過,請稍後再試(每次實測會消耗每個模型各 1 次免費額度)。`);
+        const n = getConfig().models.length;
+        const r = await refreshQuotaReport(client, { probe: wantProbe, force: wantProbe });
+        return it.editReply(r.ok ? (r.probed ? `✅ 已實測 ${n} 個模型(消耗 ${n} 次請求)並更新報告。` : '✅ 已重畫報告(未呼叫 Gemini,沒有耗額度;狀態來自上次實測與真實對話)。') : `❌ ${r.why}`);
+      }
       if (sub === 'search') { const on = it.options.getBoolean('on'); await setConfig({ search: on }); return it.reply({ content: `AI 聯網搜尋已${on ? '開啟' : '關閉'}。`, flags: EPHEMERAL }); }
       if (sub === 'model_order') {
         return it.reply({ content: `輪替順序:\n${fmtOrder()}\n\n429 額度用盡冷卻 60 秒、過載/逾時 30 秒、下架 10 分鐘,冷卻中的模型會被跳過;全部都在冷卻時會強制重試一輪。`, flags: EPHEMERAL });
