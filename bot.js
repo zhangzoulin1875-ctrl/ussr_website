@@ -499,7 +499,7 @@ async function handleAutoroleCommand(it, client) {
   if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
   const sub = it.options.getSubcommand(); const c = autorole.cur();
   const rn = (id) => { const r = id && it.guild.roles.cache.get(id); return r ? `**${r.name}**` : (id ? '(已不存在)' : '未設定'); };
-  const fmtJob = (j) => (!j ? '尚未執行過' : j.running ? '⏳ 執行中' : `上次 ${new Date(j.finishedAt || j.startedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}:加 ${j.added} 人、移除 ${j.removed} 人、失敗 ${j.failed} 人${j.stopped ? '(中途停止)' : ''}`);
+  const fmtJob = (j) => (!j ? '尚未執行過' : j.running ? '⏳ 執行中' : `上次 ${new Date(j.finishedAt || j.startedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}:${j.fatal ? `❌ 整批失敗(${j.fatal})` : `預計 ${j.todo || 0} 人,加 ${j.added} 人、移除 ${j.removed} 人、失敗 ${j.failed} 人${j.stopped ? '(中途停止)' : ''}`}${j.errors && j.errors.length ? `\n　錯誤範例:${j.errors[0]}` : ''}`);
   if (sub === 'status') {
     await it.deferReply({ flags: EPHEMERAL }); const s = await autorole.scan(it.guild);
     return it.editReply({ content: [`狀態:${c.enabled ? '🟢 開放(新成員加入自動給「未登記」)' : '⏸ 關閉'}`, `未登記身分組:${rn(c.roleId)}｜已登記身分組:${rn(c.doneRoleId)}`,
@@ -530,7 +530,7 @@ async function handleAutoroleCommand(it, client) {
     const s = await autorole.scan(it.guild); const n = s.add.length + s.remove.length;
     if (!n) return it.editReply('✅ 沒有需要修正的人。');
     const mins = Math.ceil(n * 0.5 / 60);
-    autorole.runFix(it.guild).then((r) => { console.log('[AutoRole] 批次完成:', JSON.stringify(r)); })
+    autorole.runFix(it.guild, { scanned: s }).then((r) => { console.log('[AutoRole] 批次完成:', JSON.stringify({ ...r, errors: undefined })); })
       .catch((e) => console.error('[AutoRole] 批次失敗:', e.message));
     return it.editReply(`⏳ 已開始在背景修正 **${n}** 人(給未登記 ${s.add.length}、移除未登記 ${s.remove.length}),預計約 ${mins} 分鐘。\n可隨時回到「設定與統計」看進度結果,或用「停止批次修正」中止。`);
   }
