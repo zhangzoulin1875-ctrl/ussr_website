@@ -47,9 +47,9 @@ const MENU = {
   } },
   quest: { name: '新手任務', fns: {
     status: { label: '設定與統計', desc: '開放狀態、各頻道、進行中與已完成人數' },
-    setup: { label: '基本設定', desc: '任務頻道放哪個分類、勳章身分組、黨員身分組、通知頻道', fields: [{ k: 'category', t: 'channel', label: '任務頻道要建在哪個分類(建議專用、權限乾淨)', required: false, category: true }, { k: 'role', t: 'role', label: '完成後授予的勳章身分組(勞動紅旗勳章)', required: true }, { k: 'exam_role', t: 'role', label: '黨員身分組(判斷政審是否完成)', required: false }, { k: 'log_channel', t: 'channel', label: '完成通知頻道(選填)', required: false }] },
-    channels: { label: '任務頻道設定(一)', desc: '規範、公告、簽到、聊天頻道(至少選一個,可分次設定)', fields: [{ k: 'rules', t: 'channel', label: '規範頻道(閱讀任務)', required: false }, { k: 'announce', t: 'channel', label: '公告頻道(認識重要頻道)', required: false }, { k: 'sign', t: 'channel', label: '簽到頻道(自動偵測發言)', required: false }, { k: 'chat', t: 'channel', label: '聊天頻道(自動偵測 3 則)', required: false }, { k: 'exam', t: 'channel', label: '政審申請頻道', required: false }] },
-    channels2: { label: '任務頻道設定(二)', desc: '黨史、官網頻道(認識重要頻道用)', fields: [{ k: 'history', t: 'channel', label: '黨史頻道', required: false }, { k: 'site', t: 'channel', label: '官網頻道', required: false }] },
+    setup: { label: '基本設定', desc: '任務頻道放哪個分類、勳章身分組、通知頻道', fields: [{ k: 'category', t: 'channel', label: '任務頻道要建在哪個分類(建議專用、權限乾淨)', required: false, category: true }, { k: 'role', t: 'role', label: '完成後授予的勳章身分組(勞動紅旗勳章)', required: true }, { k: 'log_channel', t: 'channel', label: '完成通知頻道(選填)', required: false }] },
+    channels: { label: '簽到與聊天頻道', desc: '可各選多個,在任何一個完成都算(重新設定會覆蓋原清單)', fields: [{ k: 'sign', t: 'channel', label: '簽到頻道(可多選,任一個發言即算)', required: false, multi: true }, { k: 'chat', t: 'channel', label: '聊天頻道(可多選,合計 3 則即算)', required: false, multi: true }] },
+    channels2: { label: '閱讀與介紹頻道', desc: '規範、公告、黨史、官網(可多選,重新設定會覆蓋)', fields: [{ k: 'rules', t: 'channel', label: '規範頻道(可多選)', required: false, multi: true }, { k: 'announce', t: 'channel', label: '公告頻道(可多選)', required: false, multi: true }, { k: 'history', t: 'channel', label: '黨史頻道(可多選)', required: false, multi: true }, { k: 'site', t: 'channel', label: '官網頻道(可多選)', required: false, multi: true }] },
     toggle: { label: '開放 / 關閉', desc: '開放後,入境通過的新人會自動收到任務頻道', fields: [{ k: 'on', t: 'bool', label: '新手任務狀態', required: true, labels: ['開放', '關閉'] }] },
     give: { label: '手動替某人開任務', desc: '補開給已經入境的人', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
     reset: { label: '重置某人的任務', desc: '刪掉他的頻道與紀錄(已發的勳章不收回)', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
@@ -85,7 +85,7 @@ function modalFor(group, fn, f) {
   const m = new ModalBuilder().setCustomId(`adm:m:${group}:${fn}`).setTitle(f.label.slice(0, 45));
   for (const x of f.fields.slice(0, 5)) {
     const L = new LabelBuilder().setLabel(x.label.slice(0, 45));
-    if (x.t === 'channel') L.setChannelSelectMenuComponent(new ChannelSelectMenuBuilder().setCustomId(x.k).setChannelTypes(...(x.category ? [ChannelType.GuildCategory] : TEXT)).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
+    if (x.t === 'channel') L.setChannelSelectMenuComponent(new ChannelSelectMenuBuilder().setCustomId(x.k).setChannelTypes(...(x.category ? [ChannelType.GuildCategory] : TEXT)).setMinValues(x.required ? 1 : 0).setMaxValues(x.multi ? (x.max || 6) : 1).setRequired(!!x.required));
     else if (x.t === 'role') L.setRoleSelectMenuComponent(new RoleSelectMenuBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'file') L.setFileUploadComponent(new FileUploadBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'bool') L.setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required).addOptions([{ label: x.labels[0], value: 'true' }, { label: x.labels[1], value: 'false' }]));
@@ -102,7 +102,8 @@ function readFields(it, f) {
   for (const x of f.fields || []) {
     let v = null;
     try {
-      if (x.t === 'channel') { const c = it.fields.getSelectedChannels(x.k, false); v = c && c.first ? (c.first() || null) : (c && c[0]) || null; }
+      if (x.t === 'channel' && x.multi) { const c = it.fields.getSelectedChannels(x.k, false); const arr = c && c.values ? [...c.values()] : (Array.isArray(c) ? c : []); v = arr.length ? arr.slice(0, x.max || 6) : null; }
+      else if (x.t === 'channel') { const c = it.fields.getSelectedChannels(x.k, false); v = c && c.first ? (c.first() || null) : (c && c[0]) || null; }
       else if (x.t === 'role') { const r = it.fields.getSelectedRoles(x.k, false); v = r && r.first ? (r.first() || null) : (r && r[0]) || null; }
       else if (x.t === 'file') { const f = it.fields.getUploadedFiles(x.k, false); v = f && f.first ? (f.first() || null) : (f && f[0]) || null; }
       else if (x.t === 'bool') { const s = it.fields.getStringSelectValues(x.k); v = s && s[0] != null ? s[0] === 'true' : null; }
@@ -126,7 +127,7 @@ function synth(real, group, fn, vals, sink) {
     deferred: false, replied: false, inGuild: () => real.inGuild(),
     isChatInputCommand: () => true, isButton: () => false, isStringSelectMenu: () => false, isModalSubmit: () => false, isAutocomplete: () => false,
     options: { getSubcommand: () => fn, getSubcommandGroup: () => null, getString: (k) => (opt(k) == null ? null : String(opt(k))), getBoolean: (k) => (opt(k) == null ? null : !!opt(k)),
-      getInteger: (k) => (opt(k) == null ? null : Number(opt(k))), getNumber: (k) => (opt(k) == null ? null : Number(opt(k))), getChannel: (k) => opt(k) || null, getRole: (k) => opt(k) || null, getUser: () => null, getAttachment: (k) => opt(k) || null },
+      getInteger: (k) => (opt(k) == null ? null : Number(opt(k))), getNumber: (k) => (opt(k) == null ? null : Number(opt(k))), getChannel: (k) => { const v = opt(k); return Array.isArray(v) ? (v[0] || null) : (v || null); }, getChannels: (k) => { const v = opt(k); return Array.isArray(v) ? v : (v ? [v] : []); }, getRole: (k) => opt(k) || null, getUser: () => null, getAttachment: (k) => opt(k) || null },
     reply: async (x) => { obj.replied = true; await sink(flat(x), 'reply'); }, deferReply: async () => { obj.deferred = true; },
     editReply: async (x) => { await sink(flat(x), 'edit'); }, followUp: async (x) => { await sink(flat(x), 'follow'); },
     deleteReply: async () => {}, fetchReply: async () => null, showModal: async () => {}, update: async () => {}, deferUpdate: async () => {},

@@ -498,48 +498,53 @@ async function handleExamCommand(it, client) {
 async function handleQuestCommand(it, client) {
   if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
   const sub0 = it.options.getSubcommand(); const sub = sub0 === 'channels2' ? 'channels' : sub0; const c = quest.cur();
-  const nm = (id) => (id ? `<#${id}>` : '未設定'); const rn = (id) => { const r = id && it.guild.roles.cache.get(id); return r ? `**${r.name}**` : (id ? '(已不存在)' : '未設定'); };
+  const nm = (id) => (id ? `<#${id}>` : '未設定');
+  const nms = (v) => { const a = quest.ids(v); return a.length ? a.map((x) => `<#${x}>`).join(' ') : '未設定'; };
+  const rn = (id) => { const r = id && it.guild.roles.cache.get(id); return r ? `**${r.name}**` : (id ? '(已不存在)' : '未設定'); };
   if (sub === 'status') {
     const us = Object.values(c.users); const active = us.filter((x) => !x.deleted && !x.awarded).length, done = us.filter((x) => x.awarded).length;
     return it.reply({ content: [
       `狀態:${c.enabled ? '🟢 開放(入境通過後自動開始)' : '⏸ 關閉'}`,
-      `任務頻道分類:${nm(c.categoryId)}｜勳章身分組:${rn(c.roleId)}｜黨員身分組(政審判斷):${rn(c.examRoleId)}`,
-      `規範 ${nm(c.rulesChannelId)}｜公告 ${nm(c.announceChannelId)}｜黨史 ${nm(c.historyChannelId)}｜官網 ${nm(c.siteChannelId)}`,
-      `簽到 ${nm(c.signChannelId)}｜聊天 ${nm(c.chatChannelId)}｜政審 ${nm(c.examChannelId)}｜通知頻道 ${nm(c.logChannelId)}`,
+      `任務頻道分類:${nm(c.categoryId)}｜勳章身分組:${rn(c.roleId)}｜通知頻道:${nm(c.logChannelId)}`,
+      `規範 ${nms(c.rulesChannelId)}｜公告 ${nms(c.announceChannelId)}｜黨史 ${nms(c.historyChannelId)}｜官網 ${nms(c.siteChannelId)}`,
+      `簽到(任一個)${nms(c.signChannelId)}｜聊天(任一個)${nms(c.chatChannelId)}`,
       `進行中 **${active}** 人(上限 ${quest.MAX_ACTIVE})｜已完成 **${done}** 人`,
-    ].join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+    ].join('\n').slice(0, 1900), flags: EPHEMERAL, allowedMentions: { parse: [] } });
   }
   await it.deferReply({ flags: EPHEMERAL });
   if (sub === 'setup') {
-    const cat = it.options.getChannel('category'), role = it.options.getRole('role'), exr = it.options.getRole('exam_role'), log = it.options.getChannel('log_channel'); const problems = [];
+    const cat = it.options.getChannel('category'), role = it.options.getRole('role'), log = it.options.getChannel('log_channel'); const problems = [];
     const bad = entry.dangerousPerms(role); if (bad.length) problems.push(`勳章身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),完成任務就等於送出這些權限`); else { const why = entry.checkGrantable(it.guild, role); if (why) problems.push(why); }
     const me = it.guild.members.me;
     if (cat) { if (cat.type !== 4) problems.push('「任務頻道分類」必須選分類(資料夾),不是文字頻道'); else { const p = cat.permissionsFor(me); if (!p || !p.has(['ViewChannel', 'ManageChannels'])) problems.push(`Bot 在分類「${cat.name}」沒有「管理頻道」權限`); } }
     if (!me.permissions.has('ManageChannels')) problems.push('Bot 沒有「管理頻道」權限,無法建立私人頻道');
     if (log) { const p = log.permissionsFor(me); if (!p || !p.has(['ViewChannel', 'SendMessages'])) problems.push(`Bot 在通知頻道「${log.name}」不能發言`); }
     if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
-    c.categoryId = cat ? cat.id : null; c.roleId = role.id; c.examRoleId = exr ? exr.id : null; c.logChannelId = log ? log.id : null; await quest.save();
+    c.categoryId = cat ? cat.id : null; c.roleId = role.id; c.logChannelId = log ? log.id : null; await quest.save();
     const exposed = cat && it.guild.roles.cache.some((r) => r.id !== it.guild.id && !r.managed && !r.permissions.has('Administrator') && cat.permissionsFor(r).has('ViewChannel') && cat.permissionOverwrites.cache.has(r.id));
-    return it.editReply([`✅ 基本設定完成:勳章「${role.name}」${cat ? `,任務頻道建在「${cat.name}」` : ',任務頻道建在伺服器最上層'}。`, '下一步請到「頻道設定」指定規範、簽到、聊天頻道,再到「開放 / 關閉」開放。',
-      cat && exposed ? '⚠ 這個分類有給特定身分組看得到的權限,任務頻道可能被那些身分組看到(建立時我會逐一驗證並封鎖,封不掉就取消建立)。建議用一個專用、權限乾淨的分類。' : ''].filter(Boolean).join('\n'));
+    return it.editReply([`✅ 基本設定完成:勳章「${role.name}」${cat ? `,任務頻道建在「${cat.name}」` : ',任務頻道建在伺服器最上層'}。`, '下一步請到「簽到與聊天頻道」「閱讀與介紹頻道」指定頻道,再到「開放 / 關閉」開放。',
+      cat && exposed ? '⚠ 這個分類有給特定身分組看得到的權限。任務頻道自帶權限、不會繼承分類,但建議仍用專用、權限乾淨的分類。' : ''].filter(Boolean).join('\n'));
   }
   if (sub === 'channels') {
-    const keys = [['rules', 'rulesChannelId', '規範'], ['announce', 'announceChannelId', '公告'], ['history', 'historyChannelId', '黨史'], ['site', 'siteChannelId', '官網'], ['sign', 'signChannelId', '簽到'], ['chat', 'chatChannelId', '聊天'], ['exam', 'examChannelId', '政審']];
-    const got = {}; for (const [k, f] of keys) { const v = it.options.getChannel(k); if (v) got[f] = v; }
+    const keys = [['rules', 'rulesChannelId', '規範'], ['announce', 'announceChannelId', '公告'], ['history', 'historyChannelId', '黨史'], ['site', 'siteChannelId', '官網'], ['sign', 'signChannelId', '簽到'], ['chat', 'chatChannelId', '聊天']];
+    const got = {}; for (const [k, f] of keys) { const vs = it.options.getChannels ? it.options.getChannels(k) : []; if (vs && vs.length) got[f] = vs.slice(0, quest.MAX_PER); }
     if (!Object.keys(got).length) return it.editReply('❌ 至少要選一個頻道。');
     const problems = [];
-    for (const [f, v] of Object.entries(got)) { if (![0, 5].includes(v.type)) problems.push(`「${v.name}」不是文字或公告頻道`); }
-    // 新人看不到的頻道不能當任務目標:用「底層」身分驗證——取入境授予的身分組,檢查它看不看得到
+    // 簽到與聊天不能共用同一個頻道:同一則訊息會同時被算兩個任務
+    const sg = new Set((got.signChannelId || quest.ids(c.signChannelId)).map((x) => x.id || x)), ch2 = (got.chatChannelId || quest.ids(c.chatChannelId)).map((x) => x.id || x);
+    const dup = ch2.filter((x) => sg.has(x)); if (dup.length) problems.push(`簽到與聊天不能用同一個頻道:${dup.map((x) => `<#${x}>`).join('、')}`);
+    for (const [f, list] of Object.entries(got)) for (const v of list) if (![0, 5].includes(v.type)) problems.push(`「${v.name}」不是文字或公告頻道`);
+    // 新人看不到的頻道不能當任務目標:以入境授予的身分組檢查
     try { const ent = require('./entry').cur(); const role = ent.roleId && it.guild.roles.cache.get(ent.roleId);
-      if (role) for (const [f, v] of Object.entries(got)) { if (!v.permissionsFor(role).has('ViewChannel')) problems.push(`新人(${role.name})看不到 <#${v.id}>,不能當任務目標`); else if (['signChannelId', 'chatChannelId'].includes(f) && !v.permissionsFor(role).has('SendMessages')) problems.push(`新人(${role.name})在 <#${v.id}> 不能發言,簽到/聊天任務無法完成`); }
+      if (role) for (const [f, list] of Object.entries(got)) for (const v of list) { if (!v.permissionsFor(role).has('ViewChannel')) problems.push(`新人(${role.name})看不到 <#${v.id}>,不能當任務目標`); else if (['signChannelId', 'chatChannelId'].includes(f) && !v.permissionsFor(role).has('SendMessages')) problems.push(`新人(${role.name})在 <#${v.id}> 不能發言,簽到/聊天任務無法完成`); }
     } catch {}
-    if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
-    Object.entries(got).forEach(([f, v]) => { c[f] = v.id; }); await quest.save();
-    return it.editReply(`✅ 已更新 ${Object.keys(got).length} 個頻道。`);
+    if (problems.length) return it.editReply(`❌ 設定未套用:\n${[...new Set(problems)].map((p) => `• ${p}`).join('\n')}`);
+    Object.entries(got).forEach(([f, list]) => { c[f] = list.map((v) => v.id); }); await quest.save();
+    return it.editReply(`✅ 已更新:${Object.entries(got).map(([f, list]) => `${keys.find((k) => k[1] === f)[2]} ${list.length} 個`).join('、')}。`);
   }
   if (sub === 'toggle') {
     const on = !!it.options.getBoolean('on');
-    if (on) { const miss = [!c.roleId && '基本設定(勳章身分組)', !c.signChannelId && '簽到頻道', !c.chatChannelId && '聊天頻道', !c.rulesChannelId && '規範頻道'].filter(Boolean); if (miss.length) return it.editReply(`❌ 還不能開放,尚未完成:${miss.join('、')}`); }
+    if (on) { const miss = [!c.roleId && '基本設定(勳章身分組)', !quest.ids(c.signChannelId).length && '簽到頻道', !quest.ids(c.chatChannelId).length && '聊天頻道', !quest.ids(c.rulesChannelId).length && '規範頻道'].filter(Boolean); if (miss.length) return it.editReply(`❌ 還不能開放,尚未完成:${miss.join('、')}`); }
     c.enabled = on; await quest.save(); return it.editReply(on ? '🟢 新手任務已開放:之後入境通過的新人會自動收到任務頻道。' : '⏸ 新手任務已關閉(已建立的頻道照常運作,不再替新人開新的)。');
   }
   if (sub === 'give') {
@@ -851,7 +856,7 @@ function startBot() {
       return adminpanel.handle(it, {
         isOwner: (uid) => isBotOwner(client, uid),
         // 只接受白名單群組;假互動物件由面板合成,user 取自已驗證的真實互動
-        run: async (group, fn, fake) => { if (!['ai', 'moderation', 'security', 'entry', 'exam'].includes(group)) throw new Error('bad group'); await onInteraction(fake, true); },
+        run: async (group, fn, fake) => { if (!adminpanel.GROUPS.includes(group)) throw new Error('bad group'); await onInteraction(fake, true); },   // 白名單直接取自面板的分類,新增分類不必再改這裡
         openModels: async (fake) => { if (!AI_READY) return fake.editReply('尚未設定任何 AI 金鑰(GEMINI_API_KEY 或 NVIDIA_API_KEY)。'); return aipanel.open(fake, panelDeps(client)); },
       }).catch((e) => console.error('[Admin]', e.message));
     }

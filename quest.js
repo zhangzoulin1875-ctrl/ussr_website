@@ -11,17 +11,19 @@ const CHAT_NEED = 3, CHAT_MIN_LEN = 4, CHAT_GAP_MS = 30 * 1000;
 const DONE_KEEP_MS = 24 * 3600 * 1000, ABANDON_MS = 7 * 24 * 3600 * 1000;   // 完成後 1 天刪頻道;放棄 7 天刪頻道
 const MAX_ACTIVE = 80;                             // 同時存在的私人頻道上限(Discord 單伺服器 500 個頻道,留餘裕)
 
-// 任務定義。kind: read=按鈕自述(有等待時間)/ sign=在簽到頻道發言 / chat=在聊天頻道累計發言 / exam=取得黨員身分組或送出政審
+// 任務定義。kind: read=按鈕自述(有等待時間)/ sign=在任一簽到頻道發言 / chat=在任一聊天頻道累計發言
 const TASKS = [
   { id: 'rules', kind: 'read', title: '閱讀聊天室規範', how: (c) => `前往 ${ch(c.rulesChannelId)} 讀完規範,回到這裡按下「我已閱讀」。` },
-  { id: 'info', kind: 'read', title: '認識重要頻道', how: (c) => `看一看這些頻道:${[c.announceChannelId, c.historyChannelId, c.siteChannelId].filter(Boolean).map(ch).join('、') || '(管理員尚未設定)'},然後按下「我已了解」。` },
-  { id: 'sign', kind: 'sign', title: '每日簽到', how: (c) => `到 ${ch(c.signChannelId)} 發一則訊息簽到(完成後自動偵測)。` },
-  { id: 'chat', kind: 'chat', title: '和大家聊聊天', how: (c) => `到 ${ch(c.chatChannelId)} 和大家聊天,發 **${CHAT_NEED} 則**正常的訊息(每則至少 ${CHAT_MIN_LEN} 個字、不重複、間隔 ${CHAT_GAP_MS / 1000} 秒以上,自動偵測)。` },
-  { id: 'exam', kind: 'exam', title: '參加入黨政審', how: (c) => `到 ${ch(c.examChannelId)} 按下「參加政審」並作答(送出後自動偵測)。` },
+  { id: 'info', kind: 'read', title: '認識重要頻道', how: (c) => `看一看這些頻道:${ch([...ids(c.announceChannelId), ...ids(c.historyChannelId), ...ids(c.siteChannelId)])},然後按下「我已了解」。` },
+  { id: 'sign', kind: 'sign', title: '每日簽到', how: (c) => `到 ${chOr(c.signChannelId)} 發一則訊息簽到(完成後自動偵測)。` },
+  { id: 'chat', kind: 'chat', title: '和大家聊聊天', how: (c) => `到 ${chOr(c.chatChannelId)} 和大家聊天,發 **${CHAT_NEED} 則**正常的訊息(每則至少 ${CHAT_MIN_LEN} 個字、不重複、間隔 ${CHAT_GAP_MS / 1000} 秒以上,自動偵測;可以分散在不同頻道,合計 ${CHAT_NEED} 則就算)。` },
 ];
-const ch = (id) => (id ? `<#${id}>` : '(尚未設定)');
+const ids = (v) => (Array.isArray(v) ? v : (v ? [v] : [])).filter(Boolean);        // 相容舊資料:單一字串也當成一個頻道
+const MAX_PER = 6;                                                                  // 每個用途最多幾個頻道(手冊顯示與 Embed 欄位長度限制)
+const ch = (v) => { const a = ids(v); return a.length ? a.map((x) => `<#${x}>`).join('、') : '(尚未設定)'; };
+const chOr = (v) => { const a = ids(v); return a.length > 1 ? `${ch(a)}(其中**任何一個**都可以)` : ch(a); };
 
-const load = () => ({ enabled: false, categoryId: null, roleId: null, rulesChannelId: null, announceChannelId: null, historyChannelId: null, siteChannelId: null, signChannelId: null, chatChannelId: null, examChannelId: null, examRoleId: null, logChannelId: null, users: {}, ...(db.getEdited(KEY) || {}) });
+const load = () => ({ enabled: false, categoryId: null, roleId: null, rulesChannelId: null, announceChannelId: null, historyChannelId: null, siteChannelId: null, signChannelId: null, chatChannelId: null, logChannelId: null, users: {}, ...(db.getEdited(KEY) || {}) });
 let state = null; const cur = () => (state || (state = load()));
 const save = () => db.saveContent(KEY, cur());
 let client = null; const setClient = (c) => { client = c; };
@@ -32,10 +34,10 @@ const bar = (n) => '▰'.repeat(n) + '▱'.repeat(TASKS.length - n);
 // ── 畫面 ──
 function view(u) {
   const c = cur(); const n = doneCount(u); const all = n === TASKS.length;
-  const lines = TASKS.map((t, i) => `${u.done[t.id] ? '✅' : '⬜'} **${i + 1}. ${t.title}**\n${u.done[t.id] ? '　已完成' : '　' + t.how(c)}`);
   const e = new EmbedBuilder().setColor(all ? 0x2e7d32 : 0xb71c1c).setTitle(all ? '☭ 新手任務全部完成!' : '☭ 新同志任務手冊')
-    .setDescription(all ? '恭喜你,同志!你已完成所有任務,勞動紅旗勳章已授予。\n這個頻道將在 24 小時後自動刪除。' : `歡迎加入,<@${u.userId}> 同志!\n完成下面 ${TASKS.length} 項任務,就能獲得**勞動紅旗勳章**。可以按自己的步調慢慢做。`)
-    .addFields({ name: `進度 ${n}/${TASKS.length}  ${bar(n)}`, value: lines.join('\n\n').slice(0, 1020) });
+    .setDescription(all ? '恭喜你,同志!你已完成所有任務,勞動紅旗勳章已授予。\n這個頻道將在 24 小時後自動刪除。' : `歡迎加入,<@${u.userId}> 同志!\n完成下面 ${TASKS.length} 項任務,就能獲得**勞動紅旗勳章**。可以按自己的步調慢慢做。\n\n**進度 ${n}/${TASKS.length}  ${bar(n)}**`);
+  // 每項任務各自一個欄位(單一欄位上限 1024 字;全塞同一欄位時,頻道選多會被截斷,後面的任務就看不到)
+  TASKS.forEach((t, i) => e.addFields({ name: `${u.done[t.id] ? '✅' : '⬜'} ${i + 1}. ${t.title}`, value: (u.done[t.id] ? '已完成' : t.how(c)).slice(0, 1020) }));
   const row = new ActionRowBuilder();
   for (const t of TASKS.filter((x) => x.kind === 'read')) row.addComponents(new ButtonBuilder().setCustomId(`quest:read:${t.id}:${u.userId}`).setLabel(t.id === 'rules' ? '我已閱讀規範' : '我已了解').setStyle(u.done[t.id] ? ButtonStyle.Secondary : ButtonStyle.Success).setDisabled(!!u.done[t.id]));
   row.addComponents(new ButtonBuilder().setCustomId(`quest:chk:${u.userId}`).setLabel('檢查進度').setStyle(ButtonStyle.Primary));
@@ -78,8 +80,6 @@ async function start(guild, userId, { by = '入境通過' } = {}) {
   if (exposed) { await chn.delete('私人頻道隱私驗證失敗').catch(() => {}); return { ok: false, why: '無法確保頻道只有新人看得到,已取消建立。請檢查任務分類與身分組權限' }; }
   const u = { userId, username: member.user.username, channelId: chn.id, messageId: null, startedAt: Date.now(), done: {}, chat: { count: 0, last: 0, seen: [] }, deleteAt: Date.now() + ABANDON_MS, deleted: false };
   c.users[userId] = u; await save();
-  // 起點:黨員身分組若已有,政審視為完成
-  await syncExam(guild, u, member);
   await refresh(u);
   return { ok: true, channelId: chn.id };
 }
@@ -103,22 +103,14 @@ async function finishIfAll(guild, u) {
   try { const lc = c.logChannelId && (await client.channels.fetch(c.logChannelId).catch(() => null)); if (lc) await lc.send({ content: `🎖 新手任務完成:**${u.username}**(${u.userId})。${note}`, allowedMentions: NONE }); } catch {}
   return true;
 }
-async function syncExam(guild, u, member) {
-  const c = cur(); if (u.done.exam) return;
-  const m = member || (await guild.members.fetch({ user: u.userId, force: true }).catch(() => null));
-  if (m && c.examRoleId && m.roles.cache.has(c.examRoleId)) { u.done.exam = Date.now(); return true; }
-  try { const ex = require('./exam').cur(); if (ex.pending && Object.values(ex.pending).some((p) => p.userId === u.userId)) { u.done.exam = Date.now(); return true; } } catch {}   // 已送出並在待審,也算完成「參加」
-  return false;
-}
-
 // ── 掛鉤:messageCreate(輕量,只比對記憶體資料)──
 const norm = (t) => String(t || '').replace(/<a?:\w+:\d+>|<[@#!&]+\d+>|https?:\/\/\S+/g, '').replace(/\s+/g, '').toLowerCase();
 async function onMessage(message) {
   const c = cur(); if (!c.enabled || !message.guild || message.author.bot) return;
   const u = c.users[message.author.id]; if (!u || u.deleted || u.awarded) return;
   let changed = false;
-  if (!u.done.sign && c.signChannelId && message.channelId === c.signChannelId && norm(message.content).length >= 1) { u.done.sign = Date.now(); changed = true; }
-  if (!u.done.chat && c.chatChannelId && message.channelId === c.chatChannelId) {
+  if (!u.done.sign && ids(c.signChannelId).includes(message.channelId) && norm(message.content).length >= 1) { u.done.sign = Date.now(); changed = true; }
+  if (!u.done.chat && ids(c.chatChannelId).includes(message.channelId)) {
     const body = norm(message.content); const now = Date.now();
     if (body.length >= CHAT_MIN_LEN && !u.chat.seen.includes(body) && now - (u.chat.last || 0) >= CHAT_GAP_MS) {
       u.chat.count += 1; u.chat.last = now; u.chat.seen = [...u.chat.seen.slice(-9), body];
@@ -148,8 +140,7 @@ async function handle(it, cl) {
       u.done[t.id] = Date.now(); await save(); await it.deferUpdate().catch(() => {}); await refresh(u); await finishIfAll(it.guild, u); return true;
     }
     if (kind === 'chk') {
-      await it.deferUpdate().catch(() => {}); const changed = await syncExam(it.guild, u); if (changed) await save();
-      await refresh(u); await finishIfAll(it.guild, u); return true;
+      await it.deferUpdate().catch(() => {}); await refresh(u); await finishIfAll(it.guild, u); return true;
     }
   } finally { u.busy = false; }
   return false;
@@ -161,7 +152,6 @@ async function sweep() {
   const guild = client.guilds.cache.first(); if (!guild) return;
   for (const u of Object.values(c.users)) {
     if (u.deleted) continue;
-    if (!u.done.exam && !u.awarded) { try { if (await syncExam(guild, u)) { dirty = true; await refresh(u); await finishIfAll(guild, u); } } catch {} }
     if (u.deleteAt && Date.now() > u.deleteAt) {
       const chn = await client.channels.fetch(u.channelId).catch(() => null);
       if (chn) await chn.delete(u.awarded ? '新手任務完成,自動清理' : '新手任務逾期,自動清理').catch(() => {});
@@ -175,4 +165,4 @@ async function sweep() {
 }
 let timer = null; const startSweep = () => { if (timer) return; timer = setInterval(() => sweep().catch((e) => console.error('[Quest] sweep:', e.message)), 5 * 60 * 1000); if (timer.unref) timer.unref(); };
 
-module.exports = { TASKS, cur, save, setClient, start, onMessage, handle, sweep, startSweep, view, doneCount, syncExam, finishIfAll, MAX_ACTIVE, CHAT_NEED };
+module.exports = { TASKS, cur, save, setClient, start, onMessage, handle, sweep, startSweep, view, doneCount, finishIfAll, ids, MAX_PER, MAX_ACTIVE, CHAT_NEED };
