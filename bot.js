@@ -351,6 +351,7 @@ async function registerCommands() {
   try {
     await new REST({ version: '10' }).setToken(DISCORD_TOKEN).put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: finalCommands });
     console.log('[Bot] 斜線指令已更新');
+    console.log('[Bot] /admin 面板分類(' + adminpanel.GROUPS.length + '):' + adminpanel.GROUPS.join(','));   // 版本探針:一眼確認線上載入的是不是新版
   } catch (e) { console.error('[Bot] 斜線指令更新失敗:', e.message); }
 }
 
