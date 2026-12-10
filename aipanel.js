@@ -68,8 +68,8 @@ async function handle(it, d) {
   const deny = (t) => it.reply({ content: t, flags: 64 }).catch(() => {});
   if (!(await d.isOwner(it.user.id))) { await deny('此面板僅限機器人擁有者使用。'); return true; }
   const msgId = it.message && it.message.id; const p = msgId && alive(msgId);
-  if (!p) { await it.update({ content: '面板已過期(閒置 30 分鐘或 Bot 重啟),請重新輸入 `/ai models`。', embeds: [], components: [] }).catch(() => {}); return true; }
-  if (p.owner !== it.user.id) { await deny('這不是你開啟的面板,請自己輸入 `/ai models`。'); return true; }
+  if (!p) { await it.update({ content: '面板已過期(閒置 30 分鐘或 Bot 重啟),請重新輸入 `/admin ai models`。', embeds: [], components: [] }).catch(() => {}); return true; }
+  if (p.owner !== it.user.id) { await deny('這不是你開啟的面板,請自己輸入 `/admin ai models`。'); return true; }
   const all = (p.all = await d.listAll().catch(() => p.all));
   const act = id.split(':')[1], arg = id.split(':')[2];
   const cur = d.getModels();

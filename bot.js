@@ -9,6 +9,7 @@ const websearch = require('./websearch');
 const aiquota = require('./aiquota');
 const aipanel = require('./aipanel');
 const aimod = require('./aimod');
+const adminroute = require('./adminroute');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -264,7 +265,7 @@ function friendlyError(e, model, tried) {
   if (e.status === 'badkey') return 'AI 金鑰不符,請管理員確認 GEMINI_API_KEY。';
   if (e.status === 429) return `AI 的免費額度暫時用盡${n},請稍後再試。`;
   if (e.status === 503 || e.status === 500) return `AI 目前過載${n},請稍後再試。`;
-  if (e.status === 404) return `設定的模型不存在或已下架${n}。擁有者可用 \`/ai models\` 查看並調整模型。`;
+  if (e.status === 404) return `設定的模型不存在或已下架${n}。擁有者可用 \`/admin ai models\` 查看並調整模型。`;
   if (e.status === 'network' || e.status === 'empty' || String(e.status).startsWith('relay')) return `AI 暫時無法回應${n},請稍後再試。`;
   if (e.status === 400 || e.status === 403) return `模型 \`${model}\` 拒絕了請求(${e.status}),可能金鑰無權限或模型不支援。`;
   return `書記處通訊受到干擾(${e.status || e.name})。`;
@@ -328,8 +329,17 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('panel').setDescription('重新發送申請選單(舊的會被刪除)'))
       .addSubcommand((s) => s.setName('status').setDescription('查看目前設定與申請統計')),
   ].map((c) => c.toJSON());
+  // 精簡指令:所有「只有機器人擁有者能用」的管理指令整合成 /admin <群組> <子項>。
+  // 作法:直接把原本四個指令的 JSON 變成子指令群組(type 2),子項與選項一個字都不手抄,不會漏。
+  // 只留 /memory(一般成員管理自己的記憶,不是擁有者專用)。
+  const adminGroups = adminroute.GROUPS.map((g) => commands.find((c) => c.name === g)).filter(Boolean);
+  const admin = {
+    name: 'admin', description: '管理指令(僅限機器人擁有者):ai / moderation / security / entry', dm_permission: false,
+    options: adminGroups.map((c) => ({ type: 2, name: c.name, description: String(c.description).replace(/^(.*?)(\(僅限.*?\))?$/, '$1').slice(0, 100) || c.name, options: c.options || [] })),
+  };
+  const finalCommands = [admin, ...commands.filter((c) => !adminroute.GROUPS.includes(c.name))];
   try {
-    await new REST({ version: '10' }).setToken(DISCORD_TOKEN).put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: commands });
+    await new REST({ version: '10' }).setToken(DISCORD_TOKEN).put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: finalCommands });
     console.log('[Bot] 斜線指令已更新');
   } catch (e) { console.error('[Bot] 斜線指令更新失敗:', e.message); }
 }
@@ -439,7 +449,7 @@ async function handleEntryCommand(it, client) {
     return it.editReply(`✅ 審核通過後將授予「${role.name}」。`);
   }
   if (sub === 'panel') {
-    if (!c.applyChannelId) return it.editReply('❌ 尚未設定申請頻道,請先用 `/entry setup`。');
+    if (!c.applyChannelId) return it.editReply('❌ 尚未設定申請頻道,請先用 `/admin entry setup`。');
     const r = await entry.ensurePanel(client, { force: true });
     return it.editReply(r.ok ? '✅ 已重新發送申請選單。' : `❌ ${r.why}`);
   }
@@ -607,7 +617,7 @@ async function modWorker(client) {
     // 今日額度用盡:改用規則預篩,並且「每天只通知一次」,不洗版
     if (aimod.capLeft(c) <= 0) {
       await aimod.bump('capHit');
-      if (modCapNotified !== aimod.day()) { modCapNotified = aimod.day(); await modNotice(client, '⚠ 今日 AI 審核額度已用完', '已送出 ' + c.dailyCap + ' 則。之後到台北時間午夜前,只會對**符合規則預篩**的訊息通報(未經 AI 判斷),其餘訊息不會被審核。可用 `/moderation limits daily_cap` 調高。', 0xef6c00); }
+      if (modCapNotified !== aimod.day()) { modCapNotified = aimod.day(); await modNotice(client, '⚠ 今日 AI 審核額度已用完', '已送出 ' + c.dailyCap + ' 則。之後到台北時間午夜前,只會對**符合規則預篩**的訊息通報(未經 AI 判斷),其餘訊息不會被審核。可用 `/admin moderation limits daily_cap` 調高。', 0xef6c00); }
       if (job.hits.length) await modFallbackReport(client, job, 'cap'); return;
     }
     // 熔斷:AI 連續失敗後暫停 5 分鐘,期間只走規則退路,避免整個佇列對壞掉的服務重試
@@ -685,6 +695,11 @@ function startBot() {
   client.on('interactionCreate', async (it) => {
     health.lastEventAt = Date.now();
     if (it.isChatInputCommand && it.isChatInputCommand()) guardInteraction(it);
+    if (it.isChatInputCommand && it.isChatInputCommand() && it.commandName === 'admin') {
+      const r = adminroute.asLegacy(it);
+      if (!r) return it.reply({ content: '請選擇子指令,例如 `/admin ai models`。', flags: EPHEMERAL }).catch(() => {});
+      it = r.wrapped;                                   // 之後所有處理器看到的 commandName 與 getSubcommand() 都是原本的形狀
+    }
     try {
       if ((it.isButton() || it.isStringSelectMenu() || it.isModalSubmit()) && String(it.customId || '').startsWith('aim:') && (await aipanel.handle(it, panelDeps(client)))) return;
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
@@ -709,7 +724,7 @@ function startBot() {
           if (!p || !p.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) return it.editReply(`❌ Bot 在 <#${ch.id}> 沒有 檢視頻道/發送訊息/嵌入連結 權限。`);
           const everyone = ch.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
           const warn = [];
-          if (!c.models.length) { await aimod.patch({ channelId: ch.id, enabled: false }); return it.editReply('已儲存報告頻道,但還沒設定審核模型,**尚未啟用**。請先用 `/moderation models`(建議 `nvidia:nvidia/nemotron-3.5-bolt-e4b,nvidia:poolside/laguna-xs-2.1`)。'); }
+          if (!c.models.length) { await aimod.patch({ channelId: ch.id, enabled: false }); return it.editReply('已儲存報告頻道,但還沒設定審核模型,**尚未啟用**。請先用 `/admin moderation models`(建議 `nvidia:nvidia/nemotron-3.5-bolt-e4b,nvidia:poolside/laguna-xs-2.1`)。'); }
           await aimod.patch({ channelId: ch.id, enabled: true });
           if (everyone) warn.push('⚠ 這個頻道所有人都看得到,報告會包含被檢舉訊息的原文,**強烈建議限管理層可見**。');
           if (!(GEMINI_KEY || NVIDIA_KEY)) warn.push('⚠ 沒有任何 AI 金鑰,只會有規則預篩。');
@@ -718,7 +733,7 @@ function startBot() {
         if (sub === 'level') {
           const mode = it.options.getString('mode'); if (!aimod.LEVELS[mode]) return it.reply({ content: '檔位不合法。', flags: EPHEMERAL });
           await aimod.patch({ level: mode }); const L = aimod.LEVELS[mode];
-          return it.reply({ content: `✅ 審核檔位:**${L.name}**\n${L.desc}` + (mode === 'strict' ? '\n⚠ 嚴格檔報告量會明顯變大(粗口也報),建議搭配 `/moderation ignore` 排除閒聊或管理頻道,並留意每日 AI 上限。同一人 60 秒內的多則違規會合併成一則報告。' : ''), flags: EPHEMERAL });
+          return it.reply({ content: `✅ 審核檔位:**${L.name}**\n${L.desc}` + (mode === 'strict' ? '\n⚠ 嚴格檔報告量會明顯變大(粗口也報),建議搭配 `/admin moderation ignore` 排除閒聊或管理頻道,並留意每日 AI 上限。同一人 60 秒內的多則違規會合併成一則報告。' : ''), flags: EPHEMERAL });
         }
         if (sub === 'off') { await aimod.patch({ enabled: false }); return it.reply({ content: '已停用 AI 審核(設定保留)。', flags: EPHEMERAL }); }
         if (sub === 'models') {
@@ -756,7 +771,7 @@ function startBot() {
         }
         if (sub === 'test') {
           await it.deferReply({ flags: EPHEMERAL });
-          if (!c.models.length) return it.editReply('還沒設定審核模型,請先 `/moderation models`。');
+          if (!c.models.length) return it.editReply('還沒設定審核模型,請先 `/admin moderation models`。');
           const text = it.options.getString('text'); const t0 = Date.now(); const hit = aimod.prefilter(text);
           const res = await moderateText(text, c.models);
           if (!res) return it.editReply(`審核鏈全部失敗(都在冷卻或不可用)。\n規則預篩:${hit.length ? hit.join('、') : '未命中'}`);
