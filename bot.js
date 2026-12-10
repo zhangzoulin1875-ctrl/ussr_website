@@ -15,7 +15,8 @@ const RELAY_URL = process.env.GEMINI_RELAY_URL || 'https://base44.app/api/apps/6
 const RELAY_KEY = process.env.GEMINI_RELAY_KEY || '';
 // 直連 Gemini(HF 等出口 IP 被 Gemini 接受的主機)。設了 GEMINI_API_KEY 就不走中繼。
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
-const AI_READY = !!(GEMINI_KEY || RELAY_KEY);
+const NVIDIA_KEY = process.env.NVIDIA_API_KEY || '';
+const AI_READY = !!(GEMINI_KEY || RELAY_KEY || NVIDIA_KEY);
 // AI 總開關:預設「關閉」。目前 Render 出口 IP 被 Gemini 擋、Base44 中繼又會消耗整合額度,所以暫停。
 // 日後找到免費且可行的出口後,在主機環境變數設 AI_ENABLED=1 即可恢復(程式不用改)。
 const AI_ENABLED = process.env.AI_ENABLED === '1';
@@ -40,7 +41,7 @@ const getConfig = () => { const c = { model: DEFAULT_MODEL, ...(db.getEdited(CON
 // 有序模型清單:舊設定只有單一 model 時,視為清單的第一個
 function modelList(c) {
   const raw = Array.isArray(c.models) && c.models.length ? c.models : [c.model || DEFAULT_MODEL];
-  const out = [...new Set(raw.map((m) => String(m || '').trim().replace(/^models\//, '')).filter((m) => MODEL_RE.test(m)))].slice(0, MAX_MODELS);
+  const out = [...new Set(raw.map((m) => String(m || '').trim().replace(/^models\//, '')).filter((m) => validModel(m)))].slice(0, MAX_MODELS);
   return out.length ? out : [DEFAULT_MODEL];     // 設定被改壞導致全部非法時,退回預設,絕不回傳空清單
 }
 const setConfig = (patch) => db.saveContent(CONFIG_KEY, { ...getConfig(), ...patch });
@@ -72,6 +73,9 @@ async function isBotOwner(client, userId) {
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const NON_TEXT = /(tts|image|embedding|transcribe|lyria|robotics|computer-use|antigravity|deep-research|aqa|veo|imagen|live|audio|omni|nano-banana|customtools)/;
 const MODEL_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const NV_RE = /^nvidia:[A-Za-z0-9][A-Za-z0-9._-]{0,40}\/[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
+const validModel = (m) => MODEL_RE.test(m) || NV_RE.test(m);
+const isNv = (m) => String(m).startsWith('nvidia:');
 async function gem(path, body, timeoutMs) {
   let r;
   try {
@@ -79,6 +83,43 @@ async function gem(path, body, timeoutMs) {
   } catch (e) { const x = new Error('Gemini 連線失敗:' + e.message); x.status = 'network'; throw x; }
   const j = await r.json().catch(() => ({}));
   return { status: r.status, j };
+}
+
+// ── NVIDIA NIM(OpenAI 相容端點)。無前綴的模型走 Gemini,`nvidia:` 前綴走這裡 ──
+const NV_BASE = 'https://integrate.api.nvidia.com/v1';
+const nvNoThink = new Set();       // 實測「帶 enable_thinking:false 會 400」的模型,之後不再帶
+async function nvPost(body, timeoutMs) {
+  let r;
+  try { r = await fetch(`${NV_BASE}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${NVIDIA_KEY}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) }); }
+  catch (e) { const x = new Error('NVIDIA 連線失敗:' + e.message); x.status = 'network'; throw x; }
+  const j = await r.json().catch(() => ({}));
+  return { status: r.status, j };
+}
+async function directNvidia(p, timeoutMs) {
+  const action = String(p.action || '');
+  if (!NVIDIA_KEY) { const e = new Error('未設定 NVIDIA_API_KEY'); e.status = 'norelay'; throw e; }
+  if (action === 'list') {
+    const r = await fetch(`${NV_BASE}/models`, { headers: { Authorization: `Bearer ${NVIDIA_KEY}` }, signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
+    if (!r || !r.ok) return { ok: false, status: r ? r.status : 'network', message: '' };
+    const j = await r.json().catch(() => ({})); const skip = /embed|rerank|retriev|guard|safety|reward|vila|neva|clip|parse|ocr|cosmos|nvclip|detector|calibration|gliner|translate|starcoder|decider/i;
+    return { ok: true, models: (j.data || []).map((m) => m.id).filter((id) => !skip.test(id)).map((id) => 'nvidia:' + id).sort() };
+  }
+  if (action !== 'chat' && action !== 'probe') { const e = new Error('bad_action'); e.status = 'relay400'; throw e; }
+  const model = String(p.model || '').slice('nvidia:'.length);
+  if (!NV_RE.test('nvidia:' + model)) { const e = new Error('bad_model'); e.status = 'relay400'; throw e; }
+  const isProbe = action === 'probe'; const text = isProbe ? '你好' : String(p.text || '').slice(0, 2000); const persona = isProbe ? '' : String(p.persona || '').slice(0, 6000);
+  const hist = Array.isArray(p.history) ? p.history.slice(-12).map((h) => ({ role: h.role === 'model' ? 'assistant' : 'user', content: String(h.text || '').slice(0, 800) })) : [];
+  const messages = [...(persona ? [{ role: 'system', content: persona }] : []), ...hist, { role: 'user', content: text }];
+  const body = { model, messages, max_tokens: isProbe ? 64 : 1200, temperature: 0.7 };
+  if (!nvNoThink.has(model)) body.chat_template_kwargs = { enable_thinking: false };    // 推理模型不關思考會把 token 燒在思考上,正文可能是空的(實測 lightning 6 秒且正文 0)
+  let { status, j } = await nvPost(body, timeoutMs);
+  if (status === 400 && body.chat_template_kwargs) {       // 該模型不接受這個旗標:記住並不帶旗標重試一次
+    nvNoThink.add(model); delete body.chat_template_kwargs; ({ status, j } = await nvPost(body, timeoutMs));
+  }
+  if (status !== 200) return { ok: false, status, message: String(j.detail || (j.error && j.error.message) || j.message || '').slice(0, 300) };
+  const ch = (j.choices && j.choices[0]) || {}; const msg = ch.message || {}; const out = String(msg.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();   // 保險:剝掉萬一漏出的 <think>
+  if (!out) return { ok: false, status: 200, message: 'empty_response' };                    // 正文為空(多半是思考吃光 token)→ 可輪替
+  return { ok: true, text: isProbe ? '' : out, tokens: (j.usage && j.usage.total_tokens) || 0, sources: [] };
 }
 async function directGemini(p, timeoutMs) {
   const action = String(p.action || '');
@@ -122,8 +163,9 @@ async function directGemini(p, timeoutMs) {
   const e = new Error('bad_action'); e.status = 'relay400'; throw e;
 }
 async function relay(payload, timeoutMs = 50000) {
+  if (isNv(payload.model)) return directNvidia(payload, timeoutMs);   // nvidia: 前綴 → NVIDIA
   if (GEMINI_KEY) return directGemini(payload, timeoutMs);   // 直連優先
-  if (!RELAY_KEY) { const e = new Error('未設定 GEMINI_RELAY_KEY'); e.status = 'norelay'; throw e; }
+  if (!RELAY_KEY) { const e = new Error('未設定 GEMINI_API_KEY'); e.status = 'norelay'; throw e; }
   let r;
   try {
     r = await fetch(RELAY_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Bot-Key': RELAY_KEY }, body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs) });
@@ -135,9 +177,18 @@ async function relay(payload, timeoutMs = 50000) {
 }
 // 取模型清單(文字模型)
 async function listTextModels() {
-  const j = await relay({ action: 'list' });
-  if (!j.ok) { const e = new Error(j.message || 'list failed'); e.status = j.status; throw e; }
-  return j.models;
+  // 兩家各自查;任何一家失敗都不影響另一家(例如 NVIDIA 暫時連不上時仍能列出 Gemini)
+  const [g, n] = await Promise.allSettled([
+    (GEMINI_KEY || RELAY_KEY) ? relay({ action: 'list' }) : Promise.resolve({ ok: true, models: [] }),
+    NVIDIA_KEY ? directNvidia({ action: 'list' }, 15000) : Promise.resolve({ ok: true, models: [] }),
+  ]);
+  const out = []; let firstErr = null;
+  for (const r of [g, n]) {
+    if (r.status === 'fulfilled' && r.value.ok) out.push(...r.value.models);
+    else if (!firstErr) firstErr = r.status === 'rejected' ? r.reason : Object.assign(new Error(r.value.message || 'list failed'), { status: r.value.status });
+  }
+  if (!out.length && firstErr) throw firstErr;
+  return out;
 }
 // 實測呼叫一次,回傳 { ok, ms, note }
 async function probeModel(name) { const r = await probeModelRaw(name); aiquota.setStatus(name, r); if (!r.ok && /額度/.test(r.note || '')) cooldown.set(name, Date.now() + 60000); else if (r.ok) cooldown.delete(name); return r; }
