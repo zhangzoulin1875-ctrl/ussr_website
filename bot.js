@@ -10,6 +10,9 @@ const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
 // Gemini 呼叫一律走 Base44 中繼函式(Render 新加坡出口 IP 會被 Gemini 判為不支援地區)。金鑰只存在中繼端,Render 只持有中繼密鑰。
 const RELAY_URL = process.env.GEMINI_RELAY_URL || 'https://base44.app/api/apps/6b149c04f4ecccdf709fb454/functions/geminiRelay';
 const RELAY_KEY = process.env.GEMINI_RELAY_KEY || '';
+// 直連 Gemini(HF 等出口 IP 被 Gemini 接受的主機)。設了 GEMINI_API_KEY 就不走中繼。
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const AI_READY = !!(GEMINI_KEY || RELAY_KEY);
 // AI 總開關:預設「關閉」。目前 Render 出口 IP 被 Gemini 擋、Base44 中繼又會消耗整合額度,所以暫停。
 // 日後找到免費且可行的出口後,在主機環境變數設 AI_ENABLED=1 即可恢復(程式不用改)。
 const AI_ENABLED = process.env.AI_ENABLED === '1';
@@ -55,7 +58,46 @@ async function isBotOwner(client, userId) {
 }
 
 // ── Gemini(經中繼)──
+// ── 直連 Gemini(邏輯與先前的中繼函式相同,回傳格式不變)──
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const NON_TEXT = /(tts|image|embedding|transcribe|lyria|robotics|computer-use|antigravity|deep-research|aqa|veo|imagen|live|audio|omni|nano-banana|customtools)/;
+const MODEL_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+async function gem(path, body, timeoutMs) {
+  let r;
+  try {
+    r = await fetch(`${GEMINI_BASE}/${path}`, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs) });   // 金鑰放標頭,不進網址,避免出現在任何日誌
+  } catch (e) { const x = new Error('Gemini 連線失敗:' + e.message); x.status = 'network'; throw x; }
+  const j = await r.json().catch(() => ({}));
+  return { status: r.status, j };
+}
+async function directGemini(p, timeoutMs) {
+  const action = String(p.action || '');
+  if (action === 'list') {
+    const out = []; let tok = '';
+    for (let i = 0; i < 10; i++) {
+      const { status, j } = await gem(`models?pageSize=1000${tok ? `&pageToken=${encodeURIComponent(tok)}` : ''}`, null, timeoutMs);
+      if (status !== 200) return { ok: false, status, message: (j.error && j.error.message) || '' };
+      out.push(...(j.models || [])); tok = j.nextPageToken || ''; if (!tok) break;
+    }
+    return { ok: true, models: out.filter((m) => (m.supportedGenerationMethods || []).includes('generateContent') && !NON_TEXT.test(m.name)).map((m) => String(m.name).replace('models/', '')).sort() };
+  }
+  if (action === 'chat' || action === 'probe') {
+    const model = String(p.model || ''); if (!MODEL_RE.test(model)) { const e = new Error('bad_model'); e.status = 'relay400'; throw e; }
+    const isProbe = action === 'probe'; const text = isProbe ? '你好' : String(p.text || '').slice(0, 2000); const persona = isProbe ? '' : String(p.persona || '').slice(0, 2000);
+    const body = { generationConfig: { maxOutputTokens: isProbe ? 200 : 1200 } };
+    if (persona && /^gemma/.test(model)) body.contents = [{ role: 'user', parts: [{ text: `${persona}\n\n使用者訊息:${text}` }] }];
+    else { body.contents = [{ role: 'user', parts: [{ text }] }]; if (persona) body.systemInstruction = { parts: [{ text: persona }] }; }
+    const { status, j } = await gem(`models/${model}:generateContent`, body, timeoutMs);
+    if (status !== 200) return { ok: false, status, message: String((j.error && j.error.message) || '').slice(0, 300) };
+    if (j.promptFeedback && j.promptFeedback.blockReason) return { ok: true, blocked: true, text: '' };
+    const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+    if (!parts.length) return { ok: false, status: 200, message: 'empty_response' };
+    return { ok: true, text: isProbe ? '' : parts.filter((x) => !x.thought).map((x) => x.text || '').join('').trim() };
+  }
+  const e = new Error('bad_action'); e.status = 'relay400'; throw e;
+}
 async function relay(payload, timeoutMs = 50000) {
+  if (GEMINI_KEY) return directGemini(payload, timeoutMs);   // 直連優先
   if (!RELAY_KEY) { const e = new Error('未設定 GEMINI_RELAY_KEY'); e.status = 'norelay'; throw e; }
   let r;
   try {
@@ -295,8 +337,10 @@ function startBot() {
     getOwnerIds(client, { force: true }).catch((e) => console.warn('[Bot] 預載擁有者失敗(之後第一次用指令時再試):', e.message));
     if (health.registered) return;            // 指令註冊與選單檢查只在第一次登入做,重新登入不重複
     health.registered = true;
-    console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_RELAY_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
+    console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (GEMINI_KEY ? '啟用(直連 Gemini)' : RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_API_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
     await registerCommands();
+    // 啟動時只做一次 Gemini 連通性探測並印在日誌(不論 AI 是否啟用,不回應任何人),方便確認這台主機的出口 IP 是否被 Gemini 接受
+    if (GEMINI_KEY) probeModel(DEFAULT_MODEL).then((r) => console.log(`[Bot] Gemini 連通性探測(${DEFAULT_MODEL}):${r.ok ? '成功 ' + r.ms + 'ms' : '失敗 ' + r.note}`)).catch(() => {});
     try {
       const c = entry.cur(); let fixed = 0;
       for (const a of Object.values(c.apps)) if (a.status === 'deciding') { a.status = 'pending'; fixed++; }
@@ -362,12 +406,12 @@ function startBot() {
       }
       const sub = it.options.getSubcommand();
       if (!AI_ENABLED && sub !== 'status') {
-        return it.reply({ content: '書記處 AI 目前**暫停中**:Render 主機的出口 IP 被 Gemini 拒絕(User location is not supported),且經 Base44 中繼會消耗整合額度。找到免費可行的出口後,在主機環境變數設 `AI_ENABLED=1` 即可恢復。', flags: EPHEMERAL });
+        return it.reply({ content: '書記處 AI 目前**暫停中**。在主機設定 `AI_ENABLED=1` 與 `GEMINI_API_KEY` 後即可啟用。', flags: EPHEMERAL });
       }
-      if (AI_ENABLED && !RELAY_KEY) return it.reply({ content: '尚未設定 GEMINI_RELAY_KEY(AI 中繼密鑰)。', flags: EPHEMERAL });
+      if (AI_ENABLED && !AI_READY) return it.reply({ content: '尚未設定 GEMINI_API_KEY。', flags: EPHEMERAL });
 
       if (sub === 'status') {
-        return it.reply({ content: `AI 狀態:${AI_ENABLED ? '**啟用**' : '**暫停中**(未設 AI_ENABLED=1;Gemini 擋 Render 出口 IP)'}\n目前模型:\`${getConfig().model}\`\n預設模型:\`${DEFAULT_MODEL}\``, flags: EPHEMERAL });
+        return it.reply({ content: `AI 狀態:${AI_ENABLED ? '**啟用**' : '**暫停中**(未設 AI_ENABLED=1)'}\n目前模型:\`${getConfig().model}\`\n預設模型:\`${DEFAULT_MODEL}\``, flags: EPHEMERAL });
       }
       if (sub === 'model_list') {
         await it.deferReply({ flags: EPHEMERAL });
@@ -411,7 +455,7 @@ function startBot() {
   client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
     if (!AI_ENABLED) return; // AI 暫停:保持安靜,不回覆也不呼叫外部服務
-    if (!RELAY_KEY) return message.reply('中央書記處系統異常:未設定 AI 中繼密鑰。');
+    if (!AI_READY) return message.reply('中央書記處系統異常:未設定 AI 金鑰。');
     const now = Date.now();
     if (now - (cooldowns.get(message.author.id) || 0) < 10000) return message.reply('同志,你的請求過於頻繁,請稍後再向書記處遞交報告。');
     cooldowns.set(message.author.id, now);
