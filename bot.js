@@ -24,7 +24,7 @@ const cooldowns = new Map();
 const health = { rateLimitedUntil: 0, rateLimit: null, ready: false, readyAt: null, lastEventAt: null, logins: 0, loginFails: 0, restarts: 0, lastRestartReason: null };
 function botHealth() {
   const ago = (t) => (t ? Math.round((Date.now() - t) / 1000) : null);
-  return { rate_limited_seconds_left: health.rateLimitedUntil > Date.now() ? Math.round((health.rateLimitedUntil - Date.now()) / 1000) : 0, rate_limit: health.rateLimit, ready: health.ready, ready_seconds_ago: ago(health.readyAt), last_event_seconds_ago: ago(health.lastEventAt), ws_ping_ms: health.ping ?? null, logins: health.logins, login_fails: health.loginFails, self_restarts: health.restarts, last_restart_reason: health.lastRestartReason };
+  return { enabled: process.env.BOT_ENABLED !== '0', rate_limited_seconds_left: health.rateLimitedUntil > Date.now() ? Math.round((health.rateLimitedUntil - Date.now()) / 1000) : 0, rate_limit: health.rateLimit, ready: health.ready, ready_seconds_ago: ago(health.readyAt), last_event_seconds_ago: ago(health.lastEventAt), ws_ping_ms: health.ping ?? null, logins: health.logins, login_fails: health.loginFails, self_restarts: health.restarts, last_restart_reason: health.lastRestartReason };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -277,6 +277,9 @@ async function handleEntryCommand(it, client) {
 }
 
 function startBot() {
+  // 同一個 token 只能有一個 gateway session。官網主機(Render)設 BOT_ENABLED=0,
+  // 只保留 REST 權限查詢;Bot 由另一台主機(例如 Hugging Face Space)負責,兩邊才不會互踢。
+  if (process.env.BOT_ENABLED === '0') return console.warn('[Bot] BOT_ENABLED=0,此主機不啟動 gateway(僅保留 REST 查詢)');
   if (!DISCORD_TOKEN) return console.warn('[Bot] 未設定 DISCORD_BOT_TOKEN,Bot 不會啟動');
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
 

@@ -50,3 +50,12 @@ Discord Developer Portal > OAuth2 > Redirects 需加入 `BASE_URL/auth/discord/c
 - 不再使用 `ADMIN_DISCORD_IDS`。
 - 備援:環境變數 `ADMIN_PASSWORD_LOGIN=1` 才開放以 `SESSION_SECRET` 密碼登入(預設關閉)。
 - 部署區域:Render 免費方案 Oregon 的共用出口 IP 被 Discord 封鎖,已改部署到 Singapore(cccp-website)。
+
+## Bot 獨立部署(把 gateway 搬到別的主機)
+同一個 bot token 只能有一個 gateway session,所以官網與 Bot 分開跑時,**官網主機必須設 `BOT_ENABLED=0`**:
+官網仍保留 token 用來查「是否在伺服器內」與管理員權限(純 REST,不佔 session),但不再連 gateway。
+
+- Bot 專用入口:`npm run start:bot`(`bot-service.js`),會先開 HTTP 健康端口(預設 7860),再連資料庫、啟動 Bot。
+- `DB_FORCE_HTTP=1`:主機只放行 80/443/8080 時(例如 Hugging Face Spaces),直接走 Neon HTTPS 驅動,省下 8 秒連線等待。
+- Hugging Face Spaces 的 Dockerfile、Space 設定與切換順序見 `hf-space/README.md`。
+- 狀態都存在 Neon,換主機不需要搬資料;容器磁碟重開就清空,不要改回檔案模式。

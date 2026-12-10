@@ -16,18 +16,24 @@ let writeChain = Promise.resolve();   // 讓寫入依序執行,避免競態
 
 async function connect() {
   if (!URL_) return null;
-  // 優先用標準 pg(Render 可直連 5432);若連不上(例如只開 443 的環境)改用 Neon 的 HTTPS 驅動
-  try {
-    const { Pool } = require('pg');
-    const u = new URL(URL_);
-    u.searchParams.delete('channel_binding'); u.searchParams.delete('sslmode');
-    const pool = new Pool({ connectionString: u.toString(), ssl: { rejectUnauthorized: true }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
-    pool.on('error', (e) => console.error('[db] pool error:', e.message));
-    await pool.query('select 1');
-    mode = 'postgres';
-    return async (text, params) => (await pool.query(text, params)).rows;
-  } catch (e) {
-    console.warn('[db] pg 直連失敗(' + (e.code || e.message) + '),改用 Neon HTTPS 驅動');
+  // 有些主機只放行 80/443/8080(例如 Hugging Face Spaces),5432 一定連不上:
+  // 設 DB_FORCE_HTTP=1 直接走 Neon HTTPS 驅動,省下每次啟動 8 秒的連線等待。
+  // 其他環境優先用標準 pg,連不上再退回 Neon 的 HTTPS 驅動。
+  if (process.env.DB_FORCE_HTTP === '1') {
+    console.log('[db] DB_FORCE_HTTP=1,直接使用 Neon HTTPS 驅動');
+  } else {
+    try {
+      const { Pool } = require('pg');
+      const u = new URL(URL_);
+      u.searchParams.delete('channel_binding'); u.searchParams.delete('sslmode');
+      const pool = new Pool({ connectionString: u.toString(), ssl: { rejectUnauthorized: true }, max: 5, connectionTimeoutMillis: 8000, idleTimeoutMillis: 30000 });
+      pool.on('error', (e) => console.error('[db] pool error:', e.message));
+      await pool.query('select 1');
+      mode = 'postgres';
+      return async (text, params) => (await pool.query(text, params)).rows;
+    } catch (e) {
+      console.warn('[db] pg 直連失敗(' + (e.code || e.message) + '),改用 Neon HTTPS 驅動');
+    }
   }
   const { neon } = require('@neondatabase/serverless');
   const sql = neon(URL_);
