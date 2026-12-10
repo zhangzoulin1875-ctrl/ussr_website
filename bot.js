@@ -14,6 +14,7 @@ const exam = require('./exam');
 const aivision = require('./aivision');
 const aiwho = require('./aiwho');
 const quest = require('./quest');
+const autorole = require('./autorole');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -492,6 +493,50 @@ async function handleExamCommand(it, client) {
   return it.editReply('未知的子指令。');
 }
 
+// ── 自動身分組(經 /admin 面板轉進來,commandName='autorole')──
+async function handleAutoroleCommand(it, client) {
+  if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
+  const sub = it.options.getSubcommand(); const c = autorole.cur();
+  const rn = (id) => { const r = id && it.guild.roles.cache.get(id); return r ? `**${r.name}**` : (id ? '(已不存在)' : '未設定'); };
+  const fmtJob = (j) => (!j ? '尚未執行過' : j.running ? '⏳ 執行中' : `上次 ${new Date(j.finishedAt || j.startedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}:加 ${j.added} 人、移除 ${j.removed} 人、失敗 ${j.failed} 人${j.stopped ? '(中途停止)' : ''}`);
+  if (sub === 'status') {
+    await it.deferReply({ flags: EPHEMERAL }); const s = await autorole.scan(it.guild);
+    return it.editReply({ content: [`狀態:${c.enabled ? '🟢 開放(新成員加入自動給「未登記」)' : '⏸ 關閉'}`, `未登記身分組:${rn(c.roleId)}｜已登記身分組:${rn(c.doneRoleId)}`,
+      `目前需要修正:沒有任何身分組 **${s.add.length}** 人、同時有兩者 **${s.remove.length}** 人(成員共 ${s.total} 人)`, `另有 ${s.other.length} 人有其他身分組但沒有人民群眾,不會被動`, `批次:${autorole.isRunning() ? '⏳ 執行中' : fmtJob(c.job)}`].join('\n').slice(0, 1900), allowedMentions: { parse: [] } });
+  }
+  if (sub === 'setup') {
+    await it.deferReply({ flags: EPHEMERAL });
+    const role = it.options.getRole('role'), done = it.options.getRole('done_role'); const problems = [];
+    if (role.id === done.id) problems.push('「未登記」與「已登記」不能是同一個身分組');
+    const why = autorole.grantProblem(it.guild, role); if (why) problems.push(why);
+    if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
+    c.roleId = role.id; c.doneRoleId = done.id; await autorole.save();
+    return it.editReply(`✅ 已設定:新成員加入給 **${role.name}**;擁有 **${done.name}** 的人會被移除 **${role.name}**。${c.enabled ? '' : '\n目前還是關閉狀態,記得到「開放 / 關閉」開啟。'}`);
+  }
+  if (sub === 'toggle') {
+    await it.deferReply({ flags: EPHEMERAL }); const on = !!it.options.getBoolean('on');
+    if (on && (!c.roleId || !c.doneRoleId)) return it.editReply('❌ 請先在「設定身分組」指定兩個身分組。');
+    c.enabled = on; await autorole.save(); return it.editReply(on ? '🟢 自動身分組已開放:新加入的成員會自動獲得「未登記」,入境確認後自動移除。' : '⏸ 已關閉。');
+  }
+  if (sub === 'preview') {
+    await it.deferReply({ flags: EPHEMERAL }); if (!c.roleId) return it.editReply('❌ 請先設定身分組。');
+    const s = await autorole.scan(it.guild); const names = (a) => a.slice(0, 8).map((m) => m.user.username).join('、') + (a.length > 8 ? ` …等 ${a.length} 人` : '');
+    return it.editReply({ content: `**預覽(尚未動任何人)**\n• 沒有任何身分組 → 給 ${rn(c.roleId)}:**${s.add.length}** 人${s.add.length ? `\n　${names(s.add)}` : ''}\n• 同時有兩者 → 移除 ${rn(c.roleId)}:**${s.remove.length}** 人${s.remove.length ? `\n　${names(s.remove)}` : ''}\n• 有其他身分組、沒有人民群眾:**${s.other.length}** 人(不會被動)\n按「批次修正現有成員」才會真的執行。`.slice(0, 1900), allowedMentions: { parse: [] } });
+  }
+  if (sub === 'fix') {
+    await it.deferReply({ flags: EPHEMERAL }); if (autorole.isRunning()) return it.editReply('⏳ 已有批次正在執行,可到「停止批次修正」中止。');
+    if (!c.roleId || !c.doneRoleId) return it.editReply('❌ 請先在「設定身分組」指定兩個身分組。');
+    const s = await autorole.scan(it.guild); const n = s.add.length + s.remove.length;
+    if (!n) return it.editReply('✅ 沒有需要修正的人。');
+    const mins = Math.ceil(n * 0.5 / 60);
+    autorole.runFix(it.guild).then((r) => { console.log('[AutoRole] 批次完成:', JSON.stringify(r)); })
+      .catch((e) => console.error('[AutoRole] 批次失敗:', e.message));
+    return it.editReply(`⏳ 已開始在背景修正 **${n}** 人(給未登記 ${s.add.length}、移除未登記 ${s.remove.length}),預計約 ${mins} 分鐘。\n可隨時回到「設定與統計」看進度結果,或用「停止批次修正」中止。`);
+  }
+  if (sub === 'stop') { await it.deferReply({ flags: EPHEMERAL }); return it.editReply(autorole.stop() ? '🛑 已通知批次停止(處理完手上這筆就會停)。' : '目前沒有執行中的批次。'); }
+  await it.deferReply({ flags: EPHEMERAL }).catch(() => {}); return it.editReply('未知的子指令。');
+}
+
 // ── 新手任務(經 /admin 面板轉進來,commandName='quest')──
 async function handleQuestCommand(it, client) {
   if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
@@ -801,7 +846,7 @@ function startBot() {
   // 只保留 REST 權限查詢;Bot 由另一台主機(例如 Hugging Face Space)負責,兩邊才不會互踢。
   if (process.env.BOT_ENABLED === '0') return console.warn('[Bot] BOT_ENABLED=0,此主機不啟動 gateway(僅保留 REST 查詢)');
   if (!DISCORD_TOKEN) return console.warn('[Bot] 未設定 DISCORD_BOT_TOKEN,Bot 不會啟動');
-  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
+  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildMembers] });   // GuildMembers:自動身分組要收「成員加入」事件(Portal 已開特權 intent)
 
   // 模型名稱快取(供自動完成)
 
@@ -948,6 +993,7 @@ function startBot() {
       if (it.isChatInputCommand() && it.commandName === 'entry') return handleEntryCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'exam') return handleExamCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'quest') return handleQuestCommand(it, client);
+      if (it.isChatInputCommand() && it.commandName === 'autorole') return handleAutoroleCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'security') {
         // 權限:僅機器人(應用程式)擁有者;且只能在本伺服器使用(私訊或其他伺服器一律拒絕)
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
@@ -1040,6 +1086,9 @@ function startBot() {
   }
   client.on('interactionCreate', (it) => onInteraction(it).catch((e) => console.error('[Bot interaction]', e && e.message)));
 
+  client.on('guildMemberAdd', async (member) => {      // 新成員加入:自動給「未登記」(需 GuildMembers intent)
+    try { if (member.guild.id !== GUILD_ID) return; await autorole.onJoin(member); } catch (e) { console.error('[AutoRole] guildMemberAdd:', e.message); }
+  });
   client.on('messageCreate', async (message) => {
     try { modIntake(client, message); } catch (e) { console.error('[Mod] intake:', e.message); }
     try { quest.onMessage(message).catch((e) => console.error('[Quest] onMessage:', e.message)); } catch (e) { console.error('[Quest]', e.message); }

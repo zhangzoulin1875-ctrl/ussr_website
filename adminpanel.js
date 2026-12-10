@@ -54,6 +54,14 @@ const MENU = {
     give: { label: '手動替某人開任務', desc: '補開給已經入境的人', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
     reset: { label: '重置某人的任務', desc: '刪掉他的頻道與紀錄(已發的勳章不收回)', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
   } },
+  autorole: { name: '自動身分組', fns: {
+    status: { label: '設定與統計', desc: '開放狀態、未登記身分組、目前有多少人需要修正' },
+    setup: { label: '設定身分組', desc: '新成員加入時給的身分組(預設「未登記」),與「已登記」的身分組(預設「人民群眾」)', fields: [{ k: 'role', t: 'role', label: '新成員加入時給的身分組(未登記)', required: true }, { k: 'done_role', t: 'role', label: '已登記的身分組(人民群眾;有它就會移除未登記)', required: true }] },
+    toggle: { label: '開放 / 關閉', desc: '開放後,新加入的成員會自動獲得「未登記」', fields: [{ k: 'on', t: 'bool', label: '自動身分組狀態', required: true, labels: ['🟢 開放', '⏸ 關閉'] }] },
+    preview: { label: '預覽要修正的人數', desc: '只數人頭、不動任何人' },
+    fix: { label: '批次修正現有成員', desc: '沒有任何身分組的給未登記;同時有人民群眾與未登記的移除未登記。背景慢慢執行' },
+    stop: { label: '停止批次修正', desc: '中止正在跑的批次(已處理的不會還原)' },
+  } },
   entry: { name: '入境申請', fns: {
     status: { label: '設定與申請統計', desc: '目前設定、待審與已審數量' },
     setup: { label: '初始設定', desc: '申請頻道、收發頻道、授予身分組,並發送選單', fields: [{ k: 'apply_channel', t: 'channel', label: '申請頻道(放選單)', required: true }, { k: 'review_channel', t: 'channel', label: '收發頻道(管理員審核)', required: true }, { k: 'role', t: 'role', label: '審核通過後授予的身分組', required: true }] },

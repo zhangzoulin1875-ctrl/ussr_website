@@ -198,6 +198,7 @@ async function handle(it, client) {
         if (!member) { app.status = 'pending'; await it.followUp({ content: '申請人已不在伺服器內,無法授予身分組。可按「駁回」結案。', flags: EPHEMERAL }); return true; }
         if (member.roles.cache.has(role.id)) note = `申請人原本就有「${role.name}」`;
         else { await member.roles.add(role, `入境申請 #${app.id} 由 ${it.user.username} 確認`); note = `已授予「${role.name}」`; }
+        try { if (role.id === require('./autorole').cur().doneRoleId && await require('./autorole').afterRegistered(member)) note += '、已移除「未登記」'; } catch (err) { console.error('[Entry] 移除未登記失敗:', err.message); }
       }
       app.status = approve ? 'approved' : 'rejected';
       app.reviewerId = it.user.id; app.reviewerName = it.user.username; app.reviewedAt = Date.now();
