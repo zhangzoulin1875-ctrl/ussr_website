@@ -2,7 +2,7 @@
 // 原本 21 個處理器完全不改:面板收集輸入後,合成一個「假互動物件」(commandName=群組、getSubcommand()=功能、getString/getChannel/... 回傳收集到的值,
 // reply/editReply/followUp 改寫回面板),再交給原處理器執行。處理器仍會自己驗證擁有者。
 const { EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle,
-  LabelBuilder, ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ChannelType } = require('discord.js');
+  LabelBuilder, ChannelSelectMenuBuilder, RoleSelectMenuBuilder, FileUploadBuilder, ChannelType } = require('discord.js');
 
 const TTL = 30 * 60 * 1000;
 const panels = new Map();        // 面板訊息 id → { owner, group, fn, at, last }
@@ -35,6 +35,15 @@ const MENU = {
     scan: { label: '全面掃描', desc: '檢查整個伺服器的權限與 webhook', fields: [{ k: 'public', t: 'bool', label: '公開顯示結果', required: false, labels: ['公開(頻道所有人可見)', '私密(只有你)'] }] },
     webhooks: { label: 'Webhook 檢查', desc: '誰能建立/管理 webhook', fields: [{ k: 'public', t: 'bool', label: '公開顯示結果', required: false, labels: ['公開(頻道所有人可見)', '私密(只有你)'] }] },
     role: { label: '檢查單一身分組', desc: '該身分組能看/管理什麼', fields: [{ k: 'role', t: 'role', label: '身分組', required: true }, { k: 'public', t: 'bool', label: '公開顯示結果', required: false, labels: ['公開(頻道所有人可見)', '私密(只有你)'] }] },
+  } },
+  exam: { name: '入黨政審', fns: {
+    status: { label: '設定與統計', desc: '開放狀態、頻道、身分組、題庫與考試人數' },
+    setup: { label: '初始設定', desc: '申請頻道(放按鈕)、內部紀錄頻道、黨員身分組', fields: [{ k: 'apply_channel', t: 'channel', label: '申請頻道(放「參加政審」按鈕)', required: true }, { k: 'log_channel', t: 'channel', label: '內部紀錄頻道(僅管理員可見)', required: true }, { k: 'role', t: 'role', label: '及格後授予的黨員身分組', required: true }] },
+    bank: { label: '匯入題庫', desc: '上傳 JSON 題庫(含正解,只存資料庫,不進公開倉庫)', fields: [{ k: 'file', t: 'file', label: '題庫 JSON 檔(至少 30 題)', required: true }] },
+    pass: { label: '及格分數', desc: '預設 60 分', fields: [{ k: 'score', t: 'int', label: '及格分數(1 到 100)', required: true, min: 1, max: 100 }] },
+    toggle: { label: '開放 / 關閉政審', desc: '關閉時按鈕會回覆「未開放」', fields: [{ k: 'on', t: 'bool', label: '政審狀態', required: true, labels: ['開放', '關閉'] }] },
+    panel: { label: '重新發送按鈕', desc: '舊的會被刪除' },
+    reset: { label: '解除某人的冷卻', desc: '讓未及格者可以立刻重考', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
   } },
   entry: { name: '入境申請', fns: {
     status: { label: '設定與申請統計', desc: '目前設定、待審與已審數量' },
@@ -69,6 +78,7 @@ function modalFor(group, fn, f) {
     const L = new LabelBuilder().setLabel(x.label.slice(0, 45));
     if (x.t === 'channel') L.setChannelSelectMenuComponent(new ChannelSelectMenuBuilder().setCustomId(x.k).setChannelTypes(...TEXT).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'role') L.setRoleSelectMenuComponent(new RoleSelectMenuBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
+    else if (x.t === 'file') L.setFileUploadComponent(new FileUploadBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'bool') L.setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required).addOptions([{ label: x.labels[0], value: 'true' }, { label: x.labels[1], value: 'false' }]));
     else if (x.t === 'choice') L.setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId(x.k).setMinValues(1).setMaxValues(1).setRequired(true).addOptions(x.options.map(([v, l]) => ({ label: l.slice(0, 100), value: v }))));
     else L.setTextInputComponent(new TextInputBuilder().setCustomId(x.k).setStyle(x.long ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(!!x.required).setMaxLength(x.t === 'int' ? 6 : Math.min(x.max || 100, 4000)).setPlaceholder(x.t === 'int' ? `${x.min} 到 ${x.max}${x.required ? '' : '(留空=不變)'}` : (x.placeholder || '').slice(0, 100)));
@@ -85,6 +95,7 @@ function readFields(it, f) {
     try {
       if (x.t === 'channel') { const c = it.fields.getSelectedChannels(x.k, false); v = c && c.first ? (c.first() || null) : (c && c[0]) || null; }
       else if (x.t === 'role') { const r = it.fields.getSelectedRoles(x.k, false); v = r && r.first ? (r.first() || null) : (r && r[0]) || null; }
+      else if (x.t === 'file') { const f = it.fields.getUploadedFiles(x.k, false); v = f && f.first ? (f.first() || null) : (f && f[0]) || null; }
       else if (x.t === 'bool') { const s = it.fields.getStringSelectValues(x.k); v = s && s[0] != null ? s[0] === 'true' : null; }
       else if (x.t === 'choice') { const s = it.fields.getStringSelectValues(x.k); v = s && s[0] ? String(s[0]) : null; if (v && !x.options.some(([o]) => o === v)) { errs.push(`${x.label} 的值不合法`); v = null; } }
       else if (x.t === 'int') { const s = String(it.fields.getTextInputValue(x.k) || '').trim(); if (s) { const n = Number(s); if (!Number.isInteger(n) || n < x.min || n > x.max) errs.push(`${x.label}:請輸入 ${x.min} 到 ${x.max} 的整數`); else v = n; } }
@@ -106,7 +117,7 @@ function synth(real, group, fn, vals, sink) {
     deferred: false, replied: false, inGuild: () => real.inGuild(),
     isChatInputCommand: () => true, isButton: () => false, isStringSelectMenu: () => false, isModalSubmit: () => false, isAutocomplete: () => false,
     options: { getSubcommand: () => fn, getSubcommandGroup: () => null, getString: (k) => (opt(k) == null ? null : String(opt(k))), getBoolean: (k) => (opt(k) == null ? null : !!opt(k)),
-      getInteger: (k) => (opt(k) == null ? null : Number(opt(k))), getNumber: (k) => (opt(k) == null ? null : Number(opt(k))), getChannel: (k) => opt(k) || null, getRole: (k) => opt(k) || null, getUser: () => null },
+      getInteger: (k) => (opt(k) == null ? null : Number(opt(k))), getNumber: (k) => (opt(k) == null ? null : Number(opt(k))), getChannel: (k) => opt(k) || null, getRole: (k) => opt(k) || null, getUser: () => null, getAttachment: (k) => opt(k) || null },
     reply: async (x) => { obj.replied = true; await sink(flat(x), 'reply'); }, deferReply: async () => { obj.deferred = true; },
     editReply: async (x) => { await sink(flat(x), 'edit'); }, followUp: async (x) => { await sink(flat(x), 'follow'); },
     deleteReply: async () => {}, fetchReply: async () => null, showModal: async () => {}, update: async () => {}, deferUpdate: async () => {},

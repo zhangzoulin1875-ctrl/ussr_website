@@ -10,6 +10,7 @@ const aiquota = require('./aiquota');
 const aipanel = require('./aipanel');
 const aimod = require('./aimod');
 const adminpanel = require('./adminpanel');
+const exam = require('./exam');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -405,6 +406,79 @@ async function sendEmbeds(it, embeds, isPublic = false) {
   for (let i = 10; i < embeds.length; i += 10) await it.followUp({ embeds: embeds.slice(i, i + 10), ...(isPublic ? {} : { flags: EPHEMERAL }) });
 }
 
+// ── 入黨政審(僅限機器人擁有者設定;考生從按鈕作答)──
+async function fetchBankFile(att) {
+  // SSRF 防護:只接受 Discord 自己的 CDN 網址,限制副檔名與大小,逾時中止
+  let u; try { u = new URL(att.url); } catch { throw new Error('檔案網址無效'); }
+  if (u.protocol !== 'https:' || !/^(cdn\.discordapp\.com|media\.discordapp\.net)$/.test(u.hostname)) throw new Error('只接受 Discord 上傳的檔案');
+  if (!/\.json$/i.test(String(att.name || ''))) throw new Error('請上傳 .json 檔案');
+  if (att.size > 200 * 1024) throw new Error('檔案過大(上限 200 KB)');
+  const r = await fetch(att.url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+  if (!r.ok) throw new Error('下載檔案失敗(HTTP ' + r.status + ')');
+  const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > 200 * 1024) throw new Error('檔案過大(上限 200 KB)');
+  return buf.toString('utf8').replace(/^\uFEFF/, '');
+}
+async function handleExamCommand(it, client) {
+  if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
+  const sub = it.options.getSubcommand(); const c = exam.cur();
+  if (sub === 'status') {
+    const bank = exam.getBank(); const role = c.roleId ? it.guild.roles.cache.get(c.roleId) : null;
+    const taken = Object.values(c.taken); const nPass = taken.filter((t) => t === -1).length, nFail = taken.filter((t) => t > 0).length;
+    const types = bank ? bank.questions.reduce((a, q) => { a[q.type]++; return a; }, { single: 0, multi: 0 }) : null;
+    return it.reply({ content: [
+      `狀態:${c.enabled ? '🟢 開放' : '⏸ 關閉'}`,
+      `申請頻道:${c.applyChannelId ? `<#${c.applyChannelId}>` : '未設定'}`,
+      `內部紀錄頻道:${c.logChannelId ? `<#${c.logChannelId}>` : '未設定'}`,
+      `黨員身分組:${role ? `**${role.name}**` : (c.roleId ? '(已不存在)' : '未設定')}`,
+      `及格分數:${c.passScore}`,
+      `題庫:${bank ? `${bank.questions.length} 題(單選 ${types.single}、多選 ${types.multi}),每場抽 ${exam.TOTAL} 題` : '**尚未匯入**'}`,
+      `進行中的場次:${exam.sessions.size}`,
+      `累計:及格 ${nPass} 人、冷卻中 ${nFail} 人`,
+    ].join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+  }
+  await it.deferReply({ flags: EPHEMERAL });
+  if (sub === 'setup') {
+    const apply = it.options.getChannel('apply_channel'), log = it.options.getChannel('log_channel'), role = it.options.getRole('role'); const problems = [];
+    if (apply.id === log.id) problems.push('申請頻道與內部紀錄頻道不能是同一個(紀錄附件含每題正解,考生會看到)');
+    for (const [ch, label] of [[apply, '申請頻道'], [log, '內部紀錄頻道']]) { const p = ch.permissionsFor(it.guild.members.me); if (!p || !p.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) problems.push(`Bot 在${label}「${ch.name}」沒有 檢視頻道/發送訊息/嵌入連結 權限`); }
+    { const p = log.permissionsFor(it.guild.members.me); if (p && !p.has('AttachFiles')) problems.push(`Bot 在內部紀錄頻道「${log.name}」沒有「附加檔案」權限(作答明細要以附件送出)`); }
+    const bad = entry.dangerousPerms(role); if (bad.length) problems.push(`身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),考試及格就等於送出這些權限,拒絕設定`);
+    else { const why = entry.checkGrantable(it.guild, role); if (why) problems.push(why); }
+    const everyoneSees = log.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
+    if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
+    const changed = c.applyChannelId && c.applyChannelId !== apply.id;
+    c.applyChannelId = apply.id; c.logChannelId = log.id; c.roleId = role.id; await exam.save();
+    const r = await exam.ensurePanel(client, { force: !!changed });
+    return it.editReply([`✅ 設定完成:申請頻道 <#${apply.id}>、內部紀錄頻道 <#${log.id}>、授予「${role.name}」。`,
+      r.ok ? (r.resent ? '已發送「參加政審」按鈕。' : '申請頻道已有按鈕,沿用不重發。') : `⚠ 按鈕發送失敗:${r.why}`,
+      exam.getBank() ? '' : '⚠ **還沒匯入題庫**,請用 `/admin` → 入黨政審 → 匯入題庫。',
+      c.enabled ? '' : '目前是**關閉**狀態,準備好後請到「開放 / 關閉政審」開放。',
+      everyoneSees ? '⚠ **內部紀錄頻道目前所有人都看得到**,成績與每題正解會外洩,考試會失去意義。請改成只有管理員可見。' : ''].filter(Boolean).join('\n'));
+  }
+  if (sub === 'bank') {
+    const att = it.options.getAttachment('file'); if (!att) return it.editReply('❌ 沒有收到檔案。');
+    let text; try { text = await fetchBankFile(att); } catch (e) { return it.editReply(`❌ ${e.message}`); }
+    const v = exam.validateBank(text);
+    if (!v.ok) return it.editReply(`❌ 題庫未匯入,請修正後重傳:\n${v.errs.map((e) => `• ${e}`).join('\n')}`);
+    await db.saveContent(exam.BANK, v.bank); c.passScore = v.bank.passScore; await exam.save();
+    const t = v.bank.questions.reduce((a, q) => { a[q.type]++; return a; }, { single: 0, multi: 0 });
+    return it.editReply(`✅ 題庫已匯入:共 ${v.bank.questions.length} 題(單選 ${t.single}、多選 ${t.multi}),每場隨機抽 ${exam.TOTAL} 題,及格分數 ${v.bank.passScore}。\n正解只存在資料庫,不會出現在 GitHub。請自己保管原始檔,並從頻道刪除剛才的上傳。`);
+  }
+  if (sub === 'pass') { const n = it.options.getInteger('score'); if (!Number.isInteger(n) || n < 1 || n > 100) return it.editReply('❌ 請輸入 1 到 100。'); c.passScore = n; await exam.save(); return it.editReply(`✅ 及格分數改為 ${n}。`); }
+  if (sub === 'toggle') {
+    const on = !!it.options.getBoolean('on');
+    if (on) { const miss = [!c.applyChannelId && '初始設定', !exam.getBank() && '匯入題庫'].filter(Boolean); if (miss.length) return it.editReply(`❌ 還不能開放,尚未完成:${miss.join('、')}。`); }
+    c.enabled = on; await exam.save(); return it.editReply(on ? '🟢 政審已開放。' : '⏸ 政審已關閉(進行中的場次仍可作答完畢)。');
+  }
+  if (sub === 'panel') { if (!c.applyChannelId) return it.editReply('❌ 尚未設定申請頻道。'); const r = await exam.ensurePanel(client, { force: true }); return it.editReply(r.ok ? '✅ 已重新發送按鈕。' : `❌ ${r.why}`); }
+  if (sub === 'reset') {
+    const uid = String(it.options.getString('user_id') || '').trim(); if (!/^\d{15,22}$/.test(uid)) return it.editReply('❌ 使用者 ID 必須是 15 到 22 位數字。');
+    if (!(uid in c.taken)) return it.editReply('這個使用者沒有冷卻或通過紀錄。');
+    delete c.taken[uid]; await exam.save(); return it.editReply('✅ 已解除,對方可以重新應考。');
+  }
+  return it.editReply('未知的子指令。');
+}
+
 // ── /entry 指令(僅限機器人擁有者)──
 async function handleEntryCommand(it, client) {
   if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
@@ -686,6 +760,7 @@ function startBot() {
       if (fixed) { await entry.save(); console.log(`[Entry] 還原 ${fixed} 筆處理中斷的申請`); }
       if (c.applyChannelId) { const r = await entry.ensurePanel(client); console.log('[Entry] 選單:', r.ok ? (r.resent ? '已重發' : '沿用現有') : r.why); }
     } catch (e) { console.error('[Entry] 啟動檢查失敗:', e.message); }
+    try { exam.setClient(client); const ec = exam.cur(); if (ec.applyChannelId) { const r = await exam.ensurePanel(client); console.log('[Exam] 按鈕:', r.ok ? (r.resent ? '已重發' : '沿用現有') : r.why); } } catch (e) { console.error('[Exam] 啟動檢查失敗:', e.message); }
   });
 
   async function onInteraction(it, internal = false) {
@@ -699,13 +774,14 @@ function startBot() {
       return adminpanel.handle(it, {
         isOwner: (uid) => isBotOwner(client, uid),
         // 只接受白名單群組;假互動物件由面板合成,user 取自已驗證的真實互動
-        run: async (group, fn, fake) => { if (!['ai', 'moderation', 'security', 'entry'].includes(group)) throw new Error('bad group'); await onInteraction(fake, true); },
+        run: async (group, fn, fake) => { if (!['ai', 'moderation', 'security', 'entry', 'exam'].includes(group)) throw new Error('bad group'); await onInteraction(fake, true); },
         openModels: async (fake) => { if (!AI_READY) return fake.editReply('尚未設定任何 AI 金鑰(GEMINI_API_KEY 或 NVIDIA_API_KEY)。'); return aipanel.open(fake, panelDeps(client)); },
       }).catch((e) => console.error('[Admin]', e.message));
     }
     try {
       if ((it.isButton() || it.isStringSelectMenu() || it.isModalSubmit()) && String(it.customId || '').startsWith('aim:') && (await aipanel.handle(it, panelDeps(client)))) return;
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
+      if ((it.isButton() || it.isStringSelectMenu()) && String(it.customId || '').startsWith('exam:') && (await exam.handle(it, client))) return;
       if (it.isChatInputCommand() && it.commandName === 'moderation') {
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
         const sub = it.options.getSubcommand(); const c = aimod.cfg();
@@ -793,6 +869,7 @@ function startBot() {
         }
       }
       if (it.isChatInputCommand() && it.commandName === 'entry') return handleEntryCommand(it, client);
+      if (it.isChatInputCommand() && it.commandName === 'exam') return handleExamCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'security') {
         // 權限:僅機器人(應用程式)擁有者;且只能在本伺服器使用(私訊或其他伺服器一律拒絕)
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {

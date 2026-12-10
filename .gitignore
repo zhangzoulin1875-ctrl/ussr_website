@@ -2,3 +2,9 @@ node_modules
 .env
 storage
 testdata*
+
+# 政審題庫含正解,絕不能進公開倉庫(存於資料庫,由 /admin 匯入)
+data/exam_bank.json
+private/
+*exam_bank*.json
+!exam_bank.example.json
