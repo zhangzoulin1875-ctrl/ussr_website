@@ -423,7 +423,7 @@ async function handleExamCommand(it, client) {
   const sub = it.options.getSubcommand(); const c = exam.cur();
   if (sub === 'status') {
     const bank = exam.getBank(); const role = c.roleId ? it.guild.roles.cache.get(c.roleId) : null;
-    const taken = Object.values(c.taken); const nPass = taken.filter((t) => t === -1).length, nFail = taken.filter((t) => t > 0).length;
+    const taken = Object.values(c.taken); const nPass = taken.filter((t) => t === -1).length, nFail = taken.filter((t) => t > 0).length, nWait = Object.keys(c.pending || {}).length;
     const types = bank ? bank.questions.reduce((a, q) => { a[q.type]++; return a; }, { single: 0, multi: 0 }) : null;
     return it.reply({ content: [
       `狀態:${c.enabled ? '🟢 開放' : '⏸ 關閉'}`,
@@ -433,7 +433,8 @@ async function handleExamCommand(it, client) {
       `及格分數:${c.passScore}`,
       `題庫:${bank ? `${bank.questions.length} 題(單選 ${types.single}、多選 ${types.multi}),每場抽 ${exam.TOTAL} 題,來源:${db.getEdited(exam.BANK) ? '匯入覆蓋版' : '內建'}` : '**無可用題庫**'}`,
       `進行中的場次:${exam.sessions.size}`,
-      `累計:及格 ${nPass} 人、冷卻中 ${nFail} 人`,
+      `待人工審核:**${nWait}** 份(在內部紀錄頻道按「通過 / 駁回」)`,
+      `累計:已通過 ${nPass} 人、冷卻中 ${nFail} 人`,
     ].join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
   }
   await it.deferReply({ flags: EPHEMERAL });
@@ -474,6 +475,7 @@ async function handleExamCommand(it, client) {
   if (sub === 'reset') {
     const uid = String(it.options.getString('user_id') || '').trim(); if (!/^\d{15,22}$/.test(uid)) return it.editReply('❌ 使用者 ID 必須是 15 到 22 位數字。');
     if (!(uid in c.taken)) return it.editReply('這個使用者沒有冷卻或通過紀錄。');
+    if (c.taken[uid] === -2 || Object.values(c.pending || {}).some((p) => p.userId === uid)) return it.editReply('❌ 這個使用者正在待人工審核,請先到內部紀錄頻道按「通過 / 駁回」。');
     delete c.taken[uid]; await exam.save(); return it.editReply('✅ 已解除,對方可以重新應考。');
   }
   return it.editReply('未知的子指令。');
@@ -782,6 +784,7 @@ function startBot() {
       if ((it.isButton() || it.isStringSelectMenu() || it.isModalSubmit()) && String(it.customId || '').startsWith('aim:') && (await aipanel.handle(it, panelDeps(client)))) return;
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
       if ((it.isButton() || it.isStringSelectMenu()) && String(it.customId || '').startsWith('exam:') && (await exam.handle(it, client))) return;
+      if (it.isModalSubmit() && String(it.customId || '').startsWith('exam:esm:') && (await exam.handleModal(it, client))) return;
       if (it.isChatInputCommand() && it.commandName === 'moderation') {
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
         const sub = it.options.getSubcommand(); const c = aimod.cfg();
