@@ -143,6 +143,19 @@ function detailText(rec, paper, answers) {
 }
 
 // 階段一:選擇題結束 → 算分。不論分數,一律先進入簡答(避免「被要求寫簡答」洩漏自己及格);
+// ── 結果私訊 ──
+// 只有「通過」與「未通過」兩種文字;未通過不分原因(分數不夠、逾時、棄考、沒交簡答、人工駁回)一律同一段,
+// 不附分數與錯題,避免洩漏評分與審查標準。回傳 true=送達,false=對方關閉私訊或查無此人。
+const PASS_DM = '☭ 你的入黨政審**已通過**,歡迎加入蘇聯共產黨!黨員身分已發放,請到伺服器查看。';
+const FAIL_DM = '☭ 你的入黨政審**未通過**。依規定,**24 小時後**可以重新參加政審。\n結果與評分細節不對外公布,感謝你的參與。';
+async function notifyResult(client, userId, passed) {
+  try {
+    const u = await client.users.fetch(userId).catch(() => null); if (!u) return false;
+    await u.send({ content: passed ? PASS_DM : FAIL_DM, allowedMentions: NONE }); return true;
+  } catch (e) { return false; }                              // 50007:對方關閉了私訊
+}
+const DM_FAIL_NOTE = '\n⚠ 私訊通知失敗(對方關閉了私訊),請管理員另行告知結果';
+
 // 沒有簡答機會的情況(逾時、棄考)直接結案為不及格。
 async function finish(client, sid, reason, { essay = null } = {}) {
   const s = sessions.get(sid); if (!s || s.done) return; s.done = true;
@@ -164,6 +177,7 @@ async function settle(client, rec) {
   else if (!needReview) { c.taken[rec.userId] = Date.now(); rec.roleNote = '分數及格但未完成人工審核簡答,視同未通過,24 小時後可重考'; rec.status = 'failed'; }
   else { c.taken[rec.userId] = -2; rec.roleNote = '⏳ 待管理員人工審核'; rec.status = 'pending'; }   // -2:待審中,不可重考
   user = await client.users.fetch(rec.userId).catch(() => null);
+  if (rec.status === 'failed') { const ok = await notifyResult(client, rec.userId, false); rec.dmSent = ok; if (!ok) rec.roleNote += DM_FAIL_NOTE; }   // 終局:未通過 → 私訊(待審中的不通知,結果還沒出)
   for (const [k, t] of Object.entries(c.taken)) if (t > 0 && Date.now() - t > FAIL_COOLDOWN_MS) delete c.taken[k];
   const lc = c.logChannelId && (await client.channels.fetch(c.logChannelId).catch(() => null));
   let msg = null;
@@ -214,12 +228,12 @@ async function review(it, client, approve, id) {
     await it.followUp({ content: `處理失敗:${String(e.message).slice(0, 200)}`, flags: EPHEMERAL }).catch(() => {});
     return true;
   }
+  const dmOk = await notifyResult(client, p.userId, approve);                       // 通過或駁回都私訊(駁回與不及格同一段文字,不洩漏審查標準)
+  if (!dmOk) note += DM_FAIL_NOTE.replace('\n', ' ');
   const label = `${approve ? '✅ 已通過' : '❌ 已駁回'}｜審核人 ${it.user.username}｜${note}`;
   const old = it.message && it.message.embeds && it.message.embeds[0];
   const e = old ? EmbedBuilder.from(old).setColor(approve ? 0x2e7d32 : 0x616161).setTitle(`☭ 政審紀錄 #${p.id}｜${approve ? '✅ 人工審核通過' : '❌ 人工審核駁回'}`).setFooter({ text: label }) : null;
   await it.message.edit({ embeds: e ? [e] : [], components: reviewButtons(p.id, true), allowedMentions: NONE }).catch(() => {});
-  // 結果不對外公布;只在通過時通知考生已成為黨員(身分組本身就已可見),駁回不私訊,避免洩漏評分資訊
-  if (approve) { const u = await client.users.fetch(p.userId).catch(() => null); if (u) await u.send('☭ 你的入黨政審已通過,歡迎加入!').catch(() => {}); }
   return true;
 }
 
@@ -315,4 +329,4 @@ async function handleModal(it, client) {
   return true;
 }
 
-module.exports = { handleModal, ESSAY, setClient, handle, ensurePanel, cur, save, getBank, validateBank, buildPaper, scoreOf, panelPayload, finish, sessions, byUser, TOTAL, KEY, BANK, PASS_DEFAULT, _s: { questionView, detailText } };
+module.exports = { settle, notifyResult, PASS_DM, FAIL_DM, handleModal, ESSAY, setClient, handle, ensurePanel, cur, save, getBank, validateBank, buildPaper, scoreOf, panelPayload, finish, sessions, byUser, TOTAL, KEY, BANK, PASS_DEFAULT, _s: { questionView, detailText } };

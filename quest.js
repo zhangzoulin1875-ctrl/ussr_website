@@ -50,6 +50,17 @@ async function refresh(u) {
   const m = await chn.send(view(u)).catch(() => null); if (m) { u.messageId = m.id; await save(); }
 }
 
+// 歡迎提及:手冊是 embed,embed 裡的 <@id> 只是文字、不會通知對方;編輯訊息也不會重新通知。
+// 所以另外發一則「content 帶提及」的短訊息,才會真的推播(手機通知、頻道未讀)。只在新建頻道時發一次。
+// allowedMentions 只放這位新人,避免任何人藉此 @everyone 或其他人。
+async function welcomePing(chn, u, guild) {
+  try {
+    const link = u.messageId ? `https://discord.com/channels/${guild.id}/${chn.id}/${u.messageId}` : null;
+    const m = await chn.send({ content: `<@${u.userId}> 歡迎入境,同志!這是專屬於你的新手任務頻道,${link ? `任務手冊在這裡:${link}` : '任務手冊就在上方'}。完成所有任務就能獲得**勞動紅旗勳章**。`, allowedMentions: { users: [u.userId], parse: [] } });
+    u.pingId = m.id; await save(); return true;
+  } catch (e) { console.error('[Quest] 歡迎提及失敗:', e.message); return false; }
+}
+
 // ── 建立 / 開始 ──
 // 私人頻道:@everyone 看不到;該新人、Bot 可看;管理員(含管理員權限者)本來就看得到。
 const starting = new Set();                        // 正在建立頻道的使用者(同步檢查+設定,避免兩個呼叫同時通過「是否已有頻道」的檢查而建出多個頻道)
@@ -87,6 +98,7 @@ async function startInner(guild, userId, { by = '入境通過' } = {}) {
   const u = { userId, username: member.user.username, channelId: chn.id, messageId: null, startedAt: Date.now(), done: {}, chat: { count: 0, last: 0, seen: [] }, deleteAt: Date.now() + ABANDON_MS, deleted: false };
   c.users[userId] = u; await save();
   await refresh(u);
+  await welcomePing(chn, u, guild);
   return { ok: true, channelId: chn.id };
 }
 
