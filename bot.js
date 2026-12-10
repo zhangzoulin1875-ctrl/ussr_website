@@ -340,7 +340,18 @@ function startBot() {
     console.log(`[Bot] 已登入為 ${client.user.tag},AI: ${AI_ENABLED ? (GEMINI_KEY ? '啟用(直連 Gemini)' : RELAY_KEY ? '啟用(經中繼)' : '已開啟但缺 GEMINI_API_KEY') : '暫停(AI_ENABLED 未設為 1)'}`);
     await registerCommands();
     // 啟動時只做一次 Gemini 連通性探測並印在日誌(不論 AI 是否啟用,不回應任何人),方便確認這台主機的出口 IP 是否被 Gemini 接受
-    if (GEMINI_KEY) probeModel(DEFAULT_MODEL).then((r) => console.log(`[Bot] Gemini 連通性探測(${DEFAULT_MODEL}):${r.ok ? '成功 ' + r.ms + 'ms' : '失敗 ' + r.note}`)).catch(() => {});
+    if (GEMINI_KEY) probeModel(DEFAULT_MODEL).then(async (r) => {
+      console.log(`[Bot] Gemini 連通性探測(${DEFAULT_MODEL}):${r.ok ? '成功 ' + r.ms + 'ms' : '失敗 ' + r.note}`);
+      if (r.ok) return;
+      // 失敗時逐層診斷(只印狀態,不含金鑰):DNS → TCP → TLS → HTTP(不帶金鑰)
+      const dns = require('dns').promises, net = require('net'), tls = require('tls'); const host = 'generativelanguage.googleapis.com';
+      const step = async (name, fn) => { const t = Date.now(); try { const v = await fn(); console.log(`[Bot]   ${name}:OK ${Date.now() - t}ms ${v || ''}`); } catch (e) { console.log(`[Bot]   ${name}:失敗 ${Date.now() - t}ms ${String(e.code || e.message).slice(0, 60)}`); } };
+      await step('DNS', async () => (await dns.lookup(host, { all: true })).map((a) => a.address + '/v' + a.family).slice(0, 4).join(','));
+      await step('TCP 443', () => new Promise((ok, no) => { const s = net.connect(443, host); s.setTimeout(8000); s.on('connect', () => { s.destroy(); ok(); }); s.on('timeout', () => { s.destroy(); no(new Error('TIMEOUT')); }); s.on('error', no); }));
+      await step('TLS', () => new Promise((ok, no) => { const s = tls.connect({ host, port: 443, servername: host, timeout: 8000 }, () => { const p = s.getProtocol(); s.destroy(); ok(p); }); s.on('timeout', () => { s.destroy(); no(new Error('TIMEOUT')); }); s.on('error', no); }));
+      await step('HTTP 無金鑰', async () => { const x = await fetch(`https://${host}/v1beta/models`, { signal: AbortSignal.timeout(10000) }); return 'status ' + x.status; });
+      await step('HTTP 讀 discord', async () => { const x = await fetch('https://discord.com/api/v10/gateway', { signal: AbortSignal.timeout(10000) }); return 'status ' + x.status; });
+    }).catch(() => {});
     try {
       const c = entry.cur(); let fixed = 0;
       for (const a of Object.values(c.apps)) if (a.status === 'deciding') { a.status = 'pending'; fixed++; }
