@@ -45,6 +45,15 @@ const MENU = {
     panel: { label: '重新發送按鈕', desc: '舊的會被刪除' },
     reset: { label: '解除某人的冷卻', desc: '讓未及格者可以立刻重考', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
   } },
+  quest: { name: '新手任務', fns: {
+    status: { label: '設定與統計', desc: '開放狀態、各頻道、進行中與已完成人數' },
+    setup: { label: '基本設定', desc: '任務頻道放哪個分類、勳章身分組、黨員身分組、通知頻道', fields: [{ k: 'category', t: 'channel', label: '任務頻道要建在哪個分類(建議專用、權限乾淨)', required: false, category: true }, { k: 'role', t: 'role', label: '完成後授予的勳章身分組(勞動紅旗勳章)', required: true }, { k: 'exam_role', t: 'role', label: '黨員身分組(判斷政審是否完成)', required: false }, { k: 'log_channel', t: 'channel', label: '完成通知頻道(選填)', required: false }] },
+    channels: { label: '任務頻道設定(一)', desc: '規範、公告、簽到、聊天頻道(至少選一個,可分次設定)', fields: [{ k: 'rules', t: 'channel', label: '規範頻道(閱讀任務)', required: false }, { k: 'announce', t: 'channel', label: '公告頻道(認識重要頻道)', required: false }, { k: 'sign', t: 'channel', label: '簽到頻道(自動偵測發言)', required: false }, { k: 'chat', t: 'channel', label: '聊天頻道(自動偵測 3 則)', required: false }, { k: 'exam', t: 'channel', label: '政審申請頻道', required: false }] },
+    channels2: { label: '任務頻道設定(二)', desc: '黨史、官網頻道(認識重要頻道用)', fields: [{ k: 'history', t: 'channel', label: '黨史頻道', required: false }, { k: 'site', t: 'channel', label: '官網頻道', required: false }] },
+    toggle: { label: '開放 / 關閉', desc: '開放後,入境通過的新人會自動收到任務頻道', fields: [{ k: 'on', t: 'bool', label: '新手任務狀態', required: true, labels: ['開放', '關閉'] }] },
+    give: { label: '手動替某人開任務', desc: '補開給已經入境的人', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
+    reset: { label: '重置某人的任務', desc: '刪掉他的頻道與紀錄(已發的勳章不收回)', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
+  } },
   entry: { name: '入境申請', fns: {
     status: { label: '設定與申請統計', desc: '目前設定、待審與已審數量' },
     setup: { label: '初始設定', desc: '申請頻道、收發頻道、授予身分組,並發送選單', fields: [{ k: 'apply_channel', t: 'channel', label: '申請頻道(放選單)', required: true }, { k: 'review_channel', t: 'channel', label: '收發頻道(管理員審核)', required: true }, { k: 'role', t: 'role', label: '審核通過後授予的身分組', required: true }] },
@@ -76,7 +85,7 @@ function modalFor(group, fn, f) {
   const m = new ModalBuilder().setCustomId(`adm:m:${group}:${fn}`).setTitle(f.label.slice(0, 45));
   for (const x of f.fields.slice(0, 5)) {
     const L = new LabelBuilder().setLabel(x.label.slice(0, 45));
-    if (x.t === 'channel') L.setChannelSelectMenuComponent(new ChannelSelectMenuBuilder().setCustomId(x.k).setChannelTypes(...TEXT).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
+    if (x.t === 'channel') L.setChannelSelectMenuComponent(new ChannelSelectMenuBuilder().setCustomId(x.k).setChannelTypes(...(x.category ? [ChannelType.GuildCategory] : TEXT)).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'role') L.setRoleSelectMenuComponent(new RoleSelectMenuBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'file') L.setFileUploadComponent(new FileUploadBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required));
     else if (x.t === 'bool') L.setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId(x.k).setMinValues(x.required ? 1 : 0).setMaxValues(1).setRequired(!!x.required).addOptions([{ label: x.labels[0], value: 'true' }, { label: x.labels[1], value: 'false' }]));

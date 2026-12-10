@@ -13,6 +13,7 @@ const adminpanel = require('./adminpanel');
 const exam = require('./exam');
 const aivision = require('./aivision');
 const aiwho = require('./aiwho');
+const quest = require('./quest');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -493,6 +494,67 @@ async function handleExamCommand(it, client) {
   return it.editReply('未知的子指令。');
 }
 
+// ── 新手任務(經 /admin 面板轉進來,commandName='quest')──
+async function handleQuestCommand(it, client) {
+  if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
+  const sub0 = it.options.getSubcommand(); const sub = sub0 === 'channels2' ? 'channels' : sub0; const c = quest.cur();
+  const nm = (id) => (id ? `<#${id}>` : '未設定'); const rn = (id) => { const r = id && it.guild.roles.cache.get(id); return r ? `**${r.name}**` : (id ? '(已不存在)' : '未設定'); };
+  if (sub === 'status') {
+    const us = Object.values(c.users); const active = us.filter((x) => !x.deleted && !x.awarded).length, done = us.filter((x) => x.awarded).length;
+    return it.reply({ content: [
+      `狀態:${c.enabled ? '🟢 開放(入境通過後自動開始)' : '⏸ 關閉'}`,
+      `任務頻道分類:${nm(c.categoryId)}｜勳章身分組:${rn(c.roleId)}｜黨員身分組(政審判斷):${rn(c.examRoleId)}`,
+      `規範 ${nm(c.rulesChannelId)}｜公告 ${nm(c.announceChannelId)}｜黨史 ${nm(c.historyChannelId)}｜官網 ${nm(c.siteChannelId)}`,
+      `簽到 ${nm(c.signChannelId)}｜聊天 ${nm(c.chatChannelId)}｜政審 ${nm(c.examChannelId)}｜通知頻道 ${nm(c.logChannelId)}`,
+      `進行中 **${active}** 人(上限 ${quest.MAX_ACTIVE})｜已完成 **${done}** 人`,
+    ].join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+  }
+  await it.deferReply({ flags: EPHEMERAL });
+  if (sub === 'setup') {
+    const cat = it.options.getChannel('category'), role = it.options.getRole('role'), exr = it.options.getRole('exam_role'), log = it.options.getChannel('log_channel'); const problems = [];
+    const bad = entry.dangerousPerms(role); if (bad.length) problems.push(`勳章身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),完成任務就等於送出這些權限`); else { const why = entry.checkGrantable(it.guild, role); if (why) problems.push(why); }
+    const me = it.guild.members.me;
+    if (cat) { if (cat.type !== 4) problems.push('「任務頻道分類」必須選分類(資料夾),不是文字頻道'); else { const p = cat.permissionsFor(me); if (!p || !p.has(['ViewChannel', 'ManageChannels'])) problems.push(`Bot 在分類「${cat.name}」沒有「管理頻道」權限`); } }
+    if (!me.permissions.has('ManageChannels')) problems.push('Bot 沒有「管理頻道」權限,無法建立私人頻道');
+    if (log) { const p = log.permissionsFor(me); if (!p || !p.has(['ViewChannel', 'SendMessages'])) problems.push(`Bot 在通知頻道「${log.name}」不能發言`); }
+    if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
+    c.categoryId = cat ? cat.id : null; c.roleId = role.id; c.examRoleId = exr ? exr.id : null; c.logChannelId = log ? log.id : null; await quest.save();
+    const exposed = cat && it.guild.roles.cache.some((r) => r.id !== it.guild.id && !r.managed && !r.permissions.has('Administrator') && cat.permissionsFor(r).has('ViewChannel') && cat.permissionOverwrites.cache.has(r.id));
+    return it.editReply([`✅ 基本設定完成:勳章「${role.name}」${cat ? `,任務頻道建在「${cat.name}」` : ',任務頻道建在伺服器最上層'}。`, '下一步請到「頻道設定」指定規範、簽到、聊天頻道,再到「開放 / 關閉」開放。',
+      cat && exposed ? '⚠ 這個分類有給特定身分組看得到的權限,任務頻道可能被那些身分組看到(建立時我會逐一驗證並封鎖,封不掉就取消建立)。建議用一個專用、權限乾淨的分類。' : ''].filter(Boolean).join('\n'));
+  }
+  if (sub === 'channels') {
+    const keys = [['rules', 'rulesChannelId', '規範'], ['announce', 'announceChannelId', '公告'], ['history', 'historyChannelId', '黨史'], ['site', 'siteChannelId', '官網'], ['sign', 'signChannelId', '簽到'], ['chat', 'chatChannelId', '聊天'], ['exam', 'examChannelId', '政審']];
+    const got = {}; for (const [k, f] of keys) { const v = it.options.getChannel(k); if (v) got[f] = v; }
+    if (!Object.keys(got).length) return it.editReply('❌ 至少要選一個頻道。');
+    const problems = [];
+    for (const [f, v] of Object.entries(got)) { if (![0, 5].includes(v.type)) problems.push(`「${v.name}」不是文字或公告頻道`); }
+    // 新人看不到的頻道不能當任務目標:用「底層」身分驗證——取入境授予的身分組,檢查它看不看得到
+    try { const ent = require('./entry').cur(); const role = ent.roleId && it.guild.roles.cache.get(ent.roleId);
+      if (role) for (const [f, v] of Object.entries(got)) { if (!v.permissionsFor(role).has('ViewChannel')) problems.push(`新人(${role.name})看不到 <#${v.id}>,不能當任務目標`); else if (['signChannelId', 'chatChannelId'].includes(f) && !v.permissionsFor(role).has('SendMessages')) problems.push(`新人(${role.name})在 <#${v.id}> 不能發言,簽到/聊天任務無法完成`); }
+    } catch {}
+    if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
+    Object.entries(got).forEach(([f, v]) => { c[f] = v.id; }); await quest.save();
+    return it.editReply(`✅ 已更新 ${Object.keys(got).length} 個頻道。`);
+  }
+  if (sub === 'toggle') {
+    const on = !!it.options.getBoolean('on');
+    if (on) { const miss = [!c.roleId && '基本設定(勳章身分組)', !c.signChannelId && '簽到頻道', !c.chatChannelId && '聊天頻道', !c.rulesChannelId && '規範頻道'].filter(Boolean); if (miss.length) return it.editReply(`❌ 還不能開放,尚未完成:${miss.join('、')}`); }
+    c.enabled = on; await quest.save(); return it.editReply(on ? '🟢 新手任務已開放:之後入境通過的新人會自動收到任務頻道。' : '⏸ 新手任務已關閉(已建立的頻道照常運作,不再替新人開新的)。');
+  }
+  if (sub === 'give') {
+    const uid = String(it.options.getString('user_id') || '').trim(); if (!/^\d{15,22}$/.test(uid)) return it.editReply('❌ 使用者 ID 必須是 15 到 22 位數字。');
+    const r = await quest.start(it.guild, uid, { by: `管理員 ${it.user.username} 手動` });
+    return it.editReply(r.ok ? (r.reused ? `該成員已有任務頻道 <#${r.channelId}>。` : `✅ 已替 <@${uid}> 開啟任務頻道 <#${r.channelId}>。`) : `❌ ${r.why}`);
+  }
+  if (sub === 'reset') {
+    const uid = String(it.options.getString('user_id') || '').trim(); if (!/^\d{15,22}$/.test(uid)) return it.editReply('❌ 使用者 ID 必須是 15 到 22 位數字。'); const x = c.users[uid]; if (!x) return it.editReply('這個人沒有任務紀錄。');
+    if (x.channelId) { const chn = await client.channels.fetch(x.channelId).catch(() => null); if (chn) await chn.delete('管理員重置新手任務').catch(() => {}); }
+    delete c.users[uid]; await quest.save(); return it.editReply('✅ 已清除他的任務紀錄與頻道,可以用「手動開始」重新開。已授予的勳章不會被收回。');
+  }
+  return it.editReply('未知的子指令。');
+}
+
 // ── /entry 指令(僅限機器人擁有者)──
 async function handleEntryCommand(it, client) {
   if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
@@ -774,6 +836,7 @@ function startBot() {
       if (fixed) { await entry.save(); console.log(`[Entry] 還原 ${fixed} 筆處理中斷的申請`); }
       if (c.applyChannelId) { const r = await entry.ensurePanel(client); console.log('[Entry] 選單:', r.ok ? (r.resent ? '已重發' : '沿用現有') : r.why); }
     } catch (e) { console.error('[Entry] 啟動檢查失敗:', e.message); }
+    try { quest.setClient(client); quest.startSweep(); } catch (e) { console.error('[Quest] 啟動失敗:', e.message); }
     try { exam.setClient(client); const ec = exam.cur(); if (ec.applyChannelId) { const r = await exam.ensurePanel(client); console.log('[Exam] 按鈕:', r.ok ? (r.resent ? '已重發' : '沿用現有') : r.why); } } catch (e) { console.error('[Exam] 啟動檢查失敗:', e.message); }
   });
 
@@ -796,6 +859,7 @@ function startBot() {
       if ((it.isButton() || it.isStringSelectMenu() || it.isModalSubmit()) && String(it.customId || '').startsWith('aim:') && (await aipanel.handle(it, panelDeps(client)))) return;
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
       if ((it.isButton() || it.isStringSelectMenu()) && String(it.customId || '').startsWith('exam:') && (await exam.handle(it, client))) return;
+      if (it.isButton() && String(it.customId || '').startsWith('quest:') && (await quest.handle(it, client))) return;
       if (it.isModalSubmit() && String(it.customId || '').startsWith('exam:esm:') && (await exam.handleModal(it, client))) return;
       if (it.isChatInputCommand() && it.commandName === 'moderation') {
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
@@ -885,6 +949,7 @@ function startBot() {
       }
       if (it.isChatInputCommand() && it.commandName === 'entry') return handleEntryCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'exam') return handleExamCommand(it, client);
+      if (it.isChatInputCommand() && it.commandName === 'quest') return handleQuestCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'security') {
         // 權限:僅機器人(應用程式)擁有者;且只能在本伺服器使用(私訊或其他伺服器一律拒絕)
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
@@ -979,6 +1044,7 @@ function startBot() {
 
   client.on('messageCreate', async (message) => {
     try { modIntake(client, message); } catch (e) { console.error('[Mod] intake:', e.message); }
+    try { quest.onMessage(message).catch((e) => console.error('[Quest] onMessage:', e.message)); } catch (e) { console.error('[Quest]', e.message); }
     if (message.author.bot || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
     if (!AI_ENABLED) return; // AI 暫停:保持安靜,不回覆也不呼叫外部服務
     if (!AI_READY) return message.reply('中央書記處系統異常:未設定 AI 金鑰。');

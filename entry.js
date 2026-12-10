@@ -204,6 +204,7 @@ async function handle(it, client) {
     }
     const label = `${approve ? '✅ 已確認' : '❌ 已駁回'}｜審核人 ${app.reviewerName}${note ? `｜${note}` : ''}`;
     await it.message.edit({ embeds: [reviewEmbed(app, null, label)], components: reviewButtons(app.id, true), allowedMentions: NONE }).catch(() => {});
+    if (approve) { try { const q = require('./quest'); q.start(it.guild, app.userId, { by: `入境申請 #${app.id} 通過` }).then((r) => { if (r && !r.ok) console.log('[Quest] 未開始:', r.why); }).catch((er) => console.error('[Quest] 開始失敗:', er.message)); } catch (er) { console.error('[Quest]', er.message); } }
     // 通知申請人(私訊;對方關閉私訊就略過)
     const u = await client.users.fetch(app.userId).catch(() => null);
     if (u) await u.send(approve ? `🎉 你的入境申請 #${app.id} 已通過,歡迎加入!` : `你的入境申請 #${app.id} 未獲通過。`).catch(() => {});
