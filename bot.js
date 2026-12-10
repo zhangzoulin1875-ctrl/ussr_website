@@ -290,6 +290,8 @@ async function registerCommands() {
       .addSubcommand((s) => s.setName('channel').setDescription('設定審核報告頻道並啟用審核')
         .addChannelOption((o) => o.setName('channel').setDescription('報告頻道(建議限管理層可見)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true)))
       .addSubcommand((s) => s.setName('off').setDescription('停用 AI 審核'))
+      .addSubcommand((s) => s.setName('level').setDescription('設定審核檔位:嚴格(含粗口)/普通/寬鬆')
+        .addStringOption((o) => o.setName('mode').setDescription('檔位').setRequired(true).addChoices({ name: '嚴格:報告所有可能偏差言論,粗口也算', value: 'strict' }, { name: '普通:一般違規(預設)', value: 'normal' }, { name: '寬鬆:只報明確嚴重違規', value: 'loose' })))
       .addSubcommand((s) => s.setName('models').setDescription('設定審核專用模型鏈(獨立於聊天;最多 4 個,依序嘗試)')
         .addStringOption((o) => o.setName('list').setDescription('用逗號分隔,例如 nvidia:nvidia/nemotron-3.5-bolt-e4b,nvidia:poolside/laguna-xs-2.1').setRequired(true).setMaxLength(400)))
       .addSubcommand((s) => s.setName('limits').setDescription('調整額度控管')
@@ -539,7 +541,7 @@ async function moderateText(text, models) {
   for (const model of models) {
     if ((modCool.get(model) || 0) > Date.now()) continue;
     try {
-      const j = await relay({ action: 'chat', model, text: aimod.wrap(text), persona: aimod.SYSTEM, json: true, maxTokens: 160, temperature: 0 }, MOD_ATTEMPT_MS);
+      const j = await relay({ action: 'chat', model, text: aimod.wrap(text), persona: aimod.systemFor(), json: true, maxTokens: 160, temperature: 0 }, MOD_ATTEMPT_MS);
       if (!j.ok) { const e = new Error(j.message || 'err'); e.status = j.message === 'empty_response' ? 'empty' : j.status; throw e; }
       const v = aimod.parseVerdict(j.text); if (!v) { const e = new Error('parse'); e.status = 'parse'; throw e; }
       modCool.delete(model); return { verdict: v, model };
@@ -553,9 +555,22 @@ async function moderateText(text, models) {
 }
 const SEV = [{ n: '正常', c: 0x2e7d32, i: '🟢' }, { n: '輕微', c: 0xf9a825, i: '🟡' }, { n: '明顯', c: 0xef6c00, i: '🟠' }, { n: '嚴重', c: 0xb71c1c, i: '🔴' }];
 const fence = (t) => '```\n' + aimod.clip(String(t).replace(/`{3,}/g, "'''"), 350) + '\n```';
+const modLast = new Map();      // 發言者 → { messageId, at, n }:同一人 60 秒內的多則違規,合併進同一則報告
 async function modReport(client, msg, why, res) {
   const c = aimod.cfg(); if (!c.channelId) return;
   const ch = await client.channels.fetch(c.channelId).catch(() => null); if (!ch || !ch.isTextBased()) return;
+  const last = modLast.get(msg.author.id);
+  if (last && Date.now() - last.at < 60000 && last.channelId === ch.id && last.n < 8) {
+    const old = await ch.messages.fetch({ message: last.messageId, force: true }).catch(() => null);
+    if (old && old.author.id === client.user.id && old.embeds[0]) {
+      const e0 = EmbedBuilder.from(old.embeds[0]); const f = e0.data.fields || []; const extra = '\n' + SEV[res.verdict.severity].i + ' ' + res.verdict.category + ':' + aimod.clip(String(msg.content).replace(/\s+/g, ' '), 80) + ' [連結](' + msg.url + ')';
+      const idx = f.findIndex((x) => x.name.startsWith('同一人後續'));
+      if (idx >= 0) f[idx].value = aimod.clip(f[idx].value + extra, 1000); else f.push({ name: '同一人後續(60 秒內合併)', value: aimod.clip(extra.trim(), 1000) });
+      e0.setFields(f.slice(0, 25));
+      await old.edit({ embeds: [e0], allowedMentions: { parse: [] } }).catch(() => {}); last.n++; last.at = Date.now();
+      return;
+    }
+  }
   const v = res.verdict, sv = SEV[v.severity];
   const e = new EmbedBuilder().setColor(sv.c).setTitle(sv.i + ' 疑似違規:' + sv.n + '(' + v.severity + '/3)|' + v.category)
     .setDescription('**原因**:' + (v.reason || '(無)') + (v.confidence != null ? '\n**信心**:' + Math.round(v.confidence * 100) + '%' : '') + '\n**觸發**:' + why)
@@ -564,8 +579,10 @@ async function modReport(client, msg, why, res) {
       { name: '頻道', value: '<#' + msg.channelId + '>', inline: true },
       { name: '訊息', value: '[跳到訊息](' + msg.url + ')', inline: true },
       { name: '內容(原文,已截斷)', value: fence(msg.content) })
-    .setFooter({ text: '審核模型 ' + res.model.replace(/^nvidia:/, '') + '|僅供管理員人工複核,Bot 不會自動處罰' }).setTimestamp();
-  await ch.send({ embeds: [e], allowedMentions: { parse: [] } });          // 不通知任何人(發言者只用 <@> 顯示)
+    .setFooter({ text: '檔位:' + aimod.LEVELS[aimod.levelOf(c)].name + '|審核模型 ' + res.model.replace(/^nvidia:/, '') + '|僅供人工複核,Bot 不會自動處罰' }).setTimestamp();
+  const sent = await ch.send({ embeds: [e], allowedMentions: { parse: [] } });          // 不通知任何人(發言者只用 <@> 顯示)
+  modLast.set(msg.author.id, { messageId: sent.id, channelId: ch.id, at: Date.now(), n: 1 });
+  if (modLast.size > 500) for (const [k, v] of modLast) if (Date.now() - v.at > 60000) modLast.delete(k);
 }
 // AI 不可用時,規則命中的訊息仍通知(標註「僅規則預篩,未經 AI」),避免嚴重內容被漏掉
 async function modFallbackReport(client, job, reason = 'fail') {
@@ -604,9 +621,8 @@ async function modWorker(client) {
     }
     modFailStreak = 0;
     await aimod.bumpSev(res.verdict.severity);
-    // 1 級(輕微)且信心不足 80% 視為雜訊,不報告;2、3 級一律報告
-    const v = res.verdict; const noise = v.severity === 1 && v.confidence != null && v.confidence < 0.8;
-    if (v.severity > 0 && v.severity >= c.minSeverity && !noise) { await aimod.bump('flagged'); await modReport(client, job.msg, job.why, res); } else if (noise) await aimod.bump('lowconf');
+    const dec = aimod.shouldReport(res.verdict, c);
+    if (dec.report) { await aimod.bump('flagged'); await modReport(client, job.msg, job.why, res); } else if (dec.why === 'lowconf') await aimod.bump('lowconf');
   } catch (e) { console.error('[Mod] 處理失敗:', e.message); }
   finally { modActive--; setImmediate(() => modWorker(client)); }
 }
@@ -680,7 +696,7 @@ function startBot() {
           const lines = [
             `**狀態**:${c.enabled && c.channelId ? '✅ 啟用' : '⏸ 未啟用'}|報告頻道:${c.channelId ? `<#${c.channelId}>` : '(未設定)'}`,
             `**審核模型鏈**(獨立於聊天,依序嘗試):${c.models.length ? '\n' + c.models.map((m, i) => `${i + 1}. \`${m.replace(/^nvidia:/, '')}\`${(modCool.get(m) || 0) > Date.now() ? ` ⏸冷卻 ${Math.ceil(((modCool.get(m) || 0) - Date.now()) / 1000)}s` : ''}`).join('\n') : '(未設定)'}`,
-            `**模式**:全面審查(每則可審的新訊息都送 AI,無抽樣)\n**額度控管**:今日 AI 已用 ${t.ai}/${c.dailyCap}(剩 ${left})|最低報告等級 ${c.minSeverity}${Date.now() < modPausedUntil ? `|⏸ 熔斷中,${Math.ceil((modPausedUntil - Date.now()) / 1000)} 秒後恢復` : ''}`,
+            `**模式**:全面審查|**檔位**:${aimod.LEVELS[aimod.levelOf(c)].name}(${aimod.LEVELS[aimod.levelOf(c)].desc})\n**額度控管**:今日 AI 已用 ${t.ai}/${c.dailyCap}(剩 ${left})${Date.now() < modPausedUntil ? `|⏸ 熔斷中,${Math.ceil((modPausedUntil - Date.now()) / 1000)} 秒後恢復` : ''}`,
             `**今日流程**:看過 ${t.seen} → 略過 ${t.skipped}(Bot/過短/純表情/重複/排除)→ 進佇列 ${t.queued || 0} → 送 AI ${t.ai}(失敗 ${t.aiFail}、額度滿 ${t.capHit}、佇列溢出丟棄 ${t.dropped || 0})|低信心輕微(不報告)${t.lowconf || 0}`,
             `**今日判定**:🟢${t.sev[0]} 🟡${t.sev[1]} 🟠${t.sev[2]} 🔴${t.sev[3]}|已報告 ${t.flagged} 則`,
             `**排除**:頻道 ${c.ignoreChannels.length ? c.ignoreChannels.map((x) => `<#${x}>`).join(' ') : '無'}|身分組 ${c.ignoreRoles.length ? c.ignoreRoles.map((x) => `<@&${x}>`).join(' ') : '無'}`,
@@ -698,6 +714,11 @@ function startBot() {
           if (everyone) warn.push('⚠ 這個頻道所有人都看得到,報告會包含被檢舉訊息的原文,**強烈建議限管理層可見**。');
           if (!(GEMINI_KEY || NVIDIA_KEY)) warn.push('⚠ 沒有任何 AI 金鑰,只會有規則預篩。');
           return it.editReply(`✅ 已啟用 AI 審核,報告送到 <#${ch.id}>。\nBot 只報告、不會自動處罰或刪訊息。訊息原文只會出現在報告裡,不會被儲存。` + (warn.length ? '\n' + warn.join('\n') : ''));
+        }
+        if (sub === 'level') {
+          const mode = it.options.getString('mode'); if (!aimod.LEVELS[mode]) return it.reply({ content: '檔位不合法。', flags: EPHEMERAL });
+          await aimod.patch({ level: mode }); const L = aimod.LEVELS[mode];
+          return it.reply({ content: `✅ 審核檔位:**${L.name}**\n${L.desc}` + (mode === 'strict' ? '\n⚠ 嚴格檔報告量會明顯變大(粗口也報),建議搭配 `/moderation ignore` 排除閒聊或管理頻道,並留意每日 AI 上限。同一人 60 秒內的多則違規會合併成一則報告。' : ''), flags: EPHEMERAL });
         }
         if (sub === 'off') { await aimod.patch({ enabled: false }); return it.reply({ content: '已停用 AI 審核(設定保留)。', flags: EPHEMERAL }); }
         if (sub === 'models') {

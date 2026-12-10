@@ -11,6 +11,24 @@ const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
 const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update('dev-' + CLIENT_SECRET).digest('hex');
 const API = 'https://discord.com/api/v10';
+// 登入橋接:Render 的出口 IP 被 Discord 擋(429)時,改由 HuggingFace 用 code 換 token 並查身分,簽章後導回本站。
+// 兩個都設才啟用;沒設就是原本的流程(Render 自己呼叫 Discord)。
+const BRIDGE_URL = (process.env.AUTH_BRIDGE_URL || '').replace(/\/+$/, '');          // 例:https://zhangzoulin-cccp-bot.hf.space
+const BRIDGE_SECRET = process.env.AUTH_BRIDGE_SECRET || '';
+const bridgeOn = () => !!(BRIDGE_URL && BRIDGE_SECRET);
+const bsign = (payload) => { const body = Buffer.from(JSON.stringify(payload)).toString('base64url'); return `${body}.${crypto.createHmac('sha256', BRIDGE_SECRET).update(body).digest('base64url')}`; };
+function bverify(token) {
+  try {
+    const [body, mac] = String(token).split('.'); if (!body || !mac) return null;
+    const good = crypto.createHmac('sha256', BRIDGE_SECRET).update(body).digest('base64url'); const a = Buffer.from(mac), b = Buffer.from(good);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString()); if (!p || typeof p !== 'object') return null;
+    if (p.exp !== undefined && Number(p.exp) < Date.now() / 1000) return null;      // HF 簽的 exp 是秒;Render 簽的 state 也用秒
+    return p;
+  } catch { return null; }
+}
+const usedNonce = new Map();      // nonce → 到期時間;橋接結果只能用一次(防重放)
+const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.includes('\\') && !/[\r\n]/.test(n) ? n.slice(0, 300) : '/account');
 
 if (!CLIENT_SECRET) console.warn('[auth] DISCORD_CLIENT_SECRET 未設定');
 if (!process.env.BASE_URL) console.warn('[auth] BASE_URL 未設定,將由請求推測回呼網址');
@@ -128,8 +146,43 @@ function mount(app) {
     const state = crypto.randomBytes(16).toString('hex');
     const next = typeof req.query.next === 'string' && req.query.next.startsWith('/') && !req.query.next.startsWith('//') ? req.query.next : '/account';
     res.cookie('oauth_state', sign({ state, next, exp: Date.now() + 10 * 60 * 1000 }), cookieOpts(10 * 60 * 1000));
+    if (bridgeOn()) {
+      // 橋接模式:state = Render 簽章(HF 會驗);n 同時存在 oauth_state cookie,HF 回傳結果必須帶回同一個 n(綁定發起登入的瀏覽器,防登入固定攻擊)
+      const bstate = bsign({ n: state, next, exp: Math.floor(Date.now() / 1000) + 600 });
+      const q = new URLSearchParams({ client_id: CLIENT_ID, response_type: 'code', scope: 'identify', redirect_uri: `${BRIDGE_URL}/auth/callback`, state: bstate, prompt: 'none' });
+      return res.redirect(`https://discord.com/oauth2/authorize?${q}`);
+    }
     const q = new URLSearchParams({ client_id: CLIENT_ID, response_type: 'code', scope: 'identify', redirect_uri: redirectUri(req), state, prompt: 'none' });
     res.redirect(`https://discord.com/oauth2/authorize?${q}`);
+  });
+
+  // 接收 HuggingFace 導回的登入結果(橋接模式)
+  app.get('/auth/bridge', async (req, res) => {
+    const fail = (msg, code = 400) => res.status(code).send(`<meta charset="utf-8"><body style="font-family:sans-serif;max-width:560px;margin:60px auto;padding:0 16px"><h2>Discord 登入失敗</h2><p>${msg}</p><p><a href="/auth/discord">重新登入</a>|<a href="/">返回首頁</a></p></body>`);
+    try {
+      if (!bridgeOn()) return fail('登入橋接未啟用。', 404);
+      const saved = verify(req.cookies && req.cookies.oauth_state); res.clearCookie('oauth_state', { path: '/' });
+      if (req.query.err) {
+        const step = String(req.query.err).replace(/[^a-z_]/gi, '').slice(0, 20), st = String(req.query.st || '').replace(/[^\w]/g, '').slice(0, 10);
+        const hint = st === '429' ? 'Discord 暫時限制了登入服務的連線,請稍後(幾分鐘到數小時)再試。' : step === 'config' ? '登入橋接尚未設定完成,請管理員檢查 HuggingFace 的密鑰。' : step === 'state' ? '登入已過期或重複使用,請重新登入。' : '請稍後再試。';
+        return fail(`${hint}<br><small style="color:#888">步驟:${step}|狀態:${st}</small>`, 502);
+      }
+      const r = bverify(req.query.r);
+      if (!r || !r.id || !r.nonce || !saved) return fail('登入驗證失敗(簽章無效或已過期),請重新嘗試。');
+      // 簽章結果必須屬於「這個瀏覽器發起的這次登入」:HF 簽出的 st 必須等於 cookie 裡的 state
+      if (!r.st || r.st !== saved.state) return fail('登入驗證失敗(與發起登入的瀏覽器不符),請重新嘗試。');
+      const now = Date.now(); for (const [k, v] of usedNonce) if (v < now) usedNonce.delete(k);
+      if (usedNonce.has(r.nonce)) return fail('這個登入結果已經被使用過,請重新登入。');
+      usedNonce.set(r.nonce, now + 5 * 60 * 1000);
+      const prev = db.getUser(r.id) || {};
+      await db.saveUser({
+        id: String(r.id), username: String(r.username || '').slice(0, 64), globalName: r.globalName ? String(r.globalName).slice(0, 64) : null, avatar: r.avatar ? String(r.avatar).slice(0, 64) : null,
+        inGuild: !!r.inGuild, nick: r.nick ? String(r.nick).slice(0, 64) : null, roles: Array.isArray(r.roles) ? r.roles.map(String).slice(0, 250) : [],
+        boundAt: prev.boundAt || new Date().toISOString(), lastLogin: new Date().toISOString(),
+      });
+      res.cookie('sid', sign({ id: String(r.id), exp: Date.now() + 7 * 864e5 }), cookieOpts(7 * 864e5));
+      res.redirect(safeNext(saved.next));
+    } catch (e) { console.error('bridge error:', e && e.stack || e); return fail('請稍後再試。', 500); }
   });
 
   app.get('/auth/discord/callback', async (req, res) => {
