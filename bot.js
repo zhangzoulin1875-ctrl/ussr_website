@@ -40,7 +40,6 @@ function botHealth() {
   const ago = (t) => (t ? Math.round((Date.now() - t) / 1000) : null);
   return { enabled: process.env.BOT_ENABLED !== '0', rate_limited_seconds_left: health.rateLimitedUntil > Date.now() ? Math.round((health.rateLimitedUntil - Date.now()) / 1000) : 0, rate_limit: health.rateLimit, ready: health.ready, ready_seconds_ago: ago(health.readyAt), last_event_seconds_ago: ago(health.lastEventAt), ws_ping_ms: health.ping ?? null, logins: health.logins, login_fails: health.loginFails, self_restarts: health.restarts, last_restart_reason: health.lastRestartReason };
 }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── 設定 ──
 const MAX_MODELS = 6;
@@ -370,7 +369,7 @@ function guardInteraction(it) {
   it.deferReply = async (opts) => { done(); if (auto) return; return origDefer(opts); };      // 已被自動 defer 就不再 defer
   it.reply = async (opts) => {
     done();
-    if (auto || it.deferred) { const { flags, ...rest } = opts || {}; return it.editReply(rest); }   // 已 defer:改用 editReply
+    if (auto || it.deferred) { const { flags: _flags, ...rest } = opts || {}; return it.editReply(rest); }   // 已 defer:改用 editReply
     return origReply(opts);
   };
   it.__guardDone = done;
@@ -456,8 +455,7 @@ async function handleExamCommand(it, client) {
     if (apply.id === log.id) problems.push('申請頻道與內部紀錄頻道不能是同一個(紀錄附件含每題正解,考生會看到)');
     for (const [ch, label] of [[apply, '申請頻道'], [log, '內部紀錄頻道']]) { const p = ch.permissionsFor(it.guild.members.me); if (!p || !p.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) problems.push(`Bot 在${label}「${ch.name}」沒有 檢視頻道/發送訊息/嵌入連結 權限`); }
     { const p = log.permissionsFor(it.guild.members.me); if (p && !p.has('AttachFiles')) problems.push(`Bot 在內部紀錄頻道「${log.name}」沒有「附加檔案」權限(作答明細要以附件送出)`); }
-    const bad = entry.dangerousPerms(role); if (bad.length) problems.push(`身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),考試及格就等於送出這些權限,拒絕設定`);
-    else { const why = entry.checkGrantable(it.guild, role); if (why) problems.push(why); }
+    { const why = entry.grantProblem(it.guild, role, '考試通過'); if (why) problems.push(why); }
     const everyoneSees = log.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
     if (problems.length) return it.editReply(`❌ 設定未套用:\n${problems.map((p) => `• ${p}`).join('\n')}`);
     const changed = c.applyChannelId && c.applyChannelId !== apply.id;
@@ -514,7 +512,7 @@ async function handleQuestCommand(it, client) {
   await it.deferReply({ flags: EPHEMERAL });
   if (sub === 'setup') {
     const cat = it.options.getChannel('category'), role = it.options.getRole('role'), log = it.options.getChannel('log_channel'); const problems = [];
-    const bad = entry.dangerousPerms(role); if (bad.length) problems.push(`勳章身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),完成任務就等於送出這些權限`); else { const why = entry.checkGrantable(it.guild, role); if (why) problems.push(why); }
+    { const why = entry.grantProblem(it.guild, role, '完成任務'); if (why) problems.push(why); }
     const me = it.guild.members.me;
     if (cat) { if (cat.type !== 4) problems.push('「任務頻道分類」必須選分類(資料夾),不是文字頻道'); else { const p = cat.permissionsFor(me); if (!p || !p.has(['ViewChannel', 'ManageChannels'])) problems.push(`Bot 在分類「${cat.name}」沒有「管理頻道」權限`); } }
     if (!me.permissions.has('ManageChannels')) problems.push('Bot 沒有「管理頻道」權限,無法建立私人頻道');
@@ -533,7 +531,7 @@ async function handleQuestCommand(it, client) {
     // 簽到與聊天不能共用同一個頻道:同一則訊息會同時被算兩個任務
     const sg = new Set((got.signChannelId || quest.ids(c.signChannelId)).map((x) => x.id || x)), ch2 = (got.chatChannelId || quest.ids(c.chatChannelId)).map((x) => x.id || x);
     const dup = ch2.filter((x) => sg.has(x)); if (dup.length) problems.push(`簽到與聊天不能用同一個頻道:${dup.map((x) => `<#${x}>`).join('、')}`);
-    for (const [f, list] of Object.entries(got)) for (const v of list) if (![0, 5].includes(v.type)) problems.push(`「${v.name}」不是文字或公告頻道`);
+    for (const list of Object.values(got)) for (const v of list) if (![0, 5].includes(v.type)) problems.push(`「${v.name}」不是文字或公告頻道`);
     // 新人看不到的頻道不能當任務目標:以入境授予的身分組檢查
     try { const ent = require('./entry').cur(); const role = ent.roleId && it.guild.roles.cache.get(ent.roleId);
       if (role) for (const [f, list] of Object.entries(got)) for (const v of list) { if (!v.permissionsFor(role).has('ViewChannel')) problems.push(`新人(${role.name})看不到 <#${v.id}>,不能當任務目標`); else if (['signChannelId', 'chatChannelId'].includes(f) && !v.permissionsFor(role).has('SendMessages')) problems.push(`新人(${role.name})在 <#${v.id}> 不能發言,簽到/聊天任務無法完成`); }
@@ -582,11 +580,7 @@ async function handleEntryCommand(it, client) {
   await it.deferReply({ flags: EPHEMERAL });
   const problems = [];
   // 驗證身分組:不得含危險權限,且 Bot 能授予
-  const checkRole = (role) => {
-    const bad = entry.dangerousPerms(role);
-    if (bad.length) return `身分組「${role.name}」含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),審核通過就等於送出這些權限,拒絕設定。請改用一個不含管理類權限的身分組。`;
-    return entry.checkGrantable(it.guild, role);
-  };
+  const checkRole = (role) => entry.grantProblem(it.guild, role, '審核通過');
   // 驗證頻道:Bot 要能看到並發訊息、嵌入
   const checkChannel = (ch, label) => {
     const p = ch.permissionsFor(it.guild.members.me);
@@ -810,7 +804,6 @@ function startBot() {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
 
   // 模型名稱快取(供自動完成)
-  let modelCache = { at: 0, list: [] };
 
   client.on('clientReady', async () => {      // on 而非 once:自動重連/重新登入後也要更新狀態
     health.ready = true; health.readyAt = Date.now(); health.lastEventAt = Date.now();
@@ -1056,6 +1049,7 @@ function startBot() {
     const now = Date.now();
     if (now - (cooldowns.get(message.author.id) || 0) < 10000) return message.reply('同志,你的請求過於頻繁,請稍後再向書記處遞交報告。');
     cooldowns.set(message.author.id, now);
+    if (cooldowns.size > 500) for (const [k, t] of cooldowns) if (now - t > 60000) cooldowns.delete(k);   // 順手清掉過期紀錄,避免只增不減
 
     const models = getConfig().models; const cfg = getConfig();
     try {
@@ -1149,7 +1143,6 @@ function startBot() {
     if (health.rateLimitedUntil > Date.now()) { bad = 0; return; }   // 被 Discord 限流:乖乖等,重啟只會再敲門讓封鎖延長
     const ping = client.ws.ping; health.ping = Number.isFinite(ping) ? ping : null;
     const wsOk = client.ws.status === 0;                            // 0 = READY
-    const silent = health.lastEventAt && Date.now() - health.lastEventAt > 6 * 3600 * 1000;   // 太久沒任何事件只當參考,不單獨觸發
     const pingOk = Number.isFinite(ping) && ping >= 0 && ping < 15000;
     if (!wsOk || !pingOk) { bad++; if (bad >= 3) { bad = 0; selfRestart(`連線異常 (ws.status=${client.ws.status}, ping=${ping})`); } }
     else bad = 0;

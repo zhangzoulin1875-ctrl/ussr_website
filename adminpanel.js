@@ -119,7 +119,6 @@ function readFields(it, f) {
 
 // 合成假互動物件,交給原處理器。結果寫回面板(同一則訊息),不會另外洗版。
 function synth(real, group, fn, vals, sink) {
-  const target = new Proxy({}, {});
   const opt = (k) => (vals[k] === undefined ? null : vals[k]);
   const flat = (x) => (typeof x === 'string' ? { content: x } : x || {});
   const obj = {

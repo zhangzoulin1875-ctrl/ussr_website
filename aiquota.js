@@ -6,7 +6,6 @@ const KEY = 'ai_usage.json';
 const KEEP_DAYS = 7;
 const day = (t = Date.now()) => new Date(t + 8 * 3600e3).toISOString().slice(0, 10);   // 台北日期
 const load = () => db.getEdited(KEY) || { days: {}, status: {}, report: {} };
-let saveTimer = null;
 const save = (d) => { db.saveContent(KEY, d); };       // 內容很小;由 db 層排隊寫入
 const bucket = (d, model) => { const k = day(); d.days[k] = d.days[k] || {}; d.days[k][model] = d.days[k][model] || { ok: 0, e429: 0, e503: 0, timeout: 0, other: 0, tokens: 0, last: null }; return d.days[k][model]; };
 function prune(d) { const keep = new Set(Array.from({ length: KEEP_DAYS }, (_, i) => day(Date.now() - i * 86400e3))); for (const k of Object.keys(d.days)) if (!keep.has(k)) delete d.days[k]; }

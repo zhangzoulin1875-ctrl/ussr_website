@@ -83,7 +83,7 @@ function sniff(b) {
 }
 // 取出這則訊息「要看的圖」:自己的圖優先,其次被回覆那則的圖。回傳 { images, notes }
 async function gather(message) {
-  const cands = collect(message); let source = 'self';
+  const cands = collect(message);
   let ref = null;
   if (message.reference && message.reference.messageId) {
     try { ref = await Promise.race([message.fetchReference(), new Promise((r) => setTimeout(() => r(null), 4000))]); } catch { ref = null; }

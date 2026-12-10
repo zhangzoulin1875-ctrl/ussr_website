@@ -45,7 +45,6 @@ function audit({ guild, roles, channels, webhooks, memberNames = {} }) {
   const nonAdmin = roles.filter((r) => r.id !== guild.id && !isAdminRole(r));
   const who = (id) => (memberNames[id] === null ? '(個別成員,公開模式不顯示帳號)' : memberNames[id] ? `${memberNames[id]}(${id})` : `成員 ${id}`);
   const chName = (id) => { const c = channels.find((x) => x.id === id); return c ? `#${c.name}` : `(已刪除頻道 ${id})`; };
-  const chanTypeText = (c) => ({ 0: '文字', 2: '語音', 4: '分類', 5: '公告', 13: '舞台', 15: '論壇', 16: '媒體' }[c.type] || String(c.type));
 
   // 1) 非管理員「人類」身分組可管理 Webhook;機器人另列在第 5 區,避免重複
   const split = (flag) => { const l = nonAdmin.filter((r) => has(big(r.permissions), flag)); return { human: l.filter((r) => !r.managed), bots: l.filter((r) => r.managed) }; };

@@ -114,17 +114,20 @@ function deleteUser(id) {
 }
 
 // ---- 網站內容(後台編輯版;沒有就回 undefined,由呼叫端用倉庫預設) ----
+// 高頻寫入且可重建的狀態檔(用量計數、審核統計、對話記憶):每次寫入都備份舊版,一天就累積數百筆、
+// 長期會吃掉免費資料庫的容量,而且沒有人會想還原「昨天第 237 次的用量數字」,所以略過備份。
+const NO_BACKUP = new Set(['ai_usage.json', 'ai_moderation.json', 'ai_memory.json']);
 const getEdited = (name) => cache.content[name];
 const isEdited = (name) => Object.prototype.hasOwnProperty.call(cache.content, name);
 function saveContent(name, data) {
   const prev = cache.content[name];
   cache.content[name] = data;
   if (q) return enqueue(async () => {
-    if (prev !== undefined) await q('insert into content_backups(name,data) values($1,$2)', [name, JSON.stringify(prev)]);
+    if (prev !== undefined && !NO_BACKUP.has(name)) await q('insert into content_backups(name,data) values($1,$2)', [name, JSON.stringify(prev)]);
     await q(`insert into content(name,data,updated_at) values($1,$2,now()) on conflict (name) do update set data=excluded.data, updated_at=now()`, [name, JSON.stringify(data)]);
   });
   return enqueue(async () => {
-    if (prev !== undefined) fs.writeFileSync(path.join(BACKUP_DIR, `${Date.now()}-${name}`), JSON.stringify(prev, null, 2));
+    if (prev !== undefined && !NO_BACKUP.has(name)) fs.writeFileSync(path.join(BACKUP_DIR, `${Date.now()}-${name}`), JSON.stringify(prev, null, 2));
     const f = path.join(CONTENT_DIR, name), t = f + '.tmp'; fs.writeFileSync(t, JSON.stringify(data, null, 2)); fs.renameSync(t, f);
   });
 }

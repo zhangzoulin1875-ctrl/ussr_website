@@ -25,11 +25,18 @@ const load = () => ({ applyChannelId: null, reviewChannelId: null, roleId: null,
 let state = null;
 const cur = () => (state || (state = load()));
 const save = () => db.saveContent(KEY, cur());
-const pending = new Map();                          // 使用者 → 已選性別(等待送出表單),只存記憶體,10 分鐘過期
 const cooldown = new Map();
 
 function dangerousPerms(role) {
   return Object.keys(FORBIDDEN).filter((k) => role.permissions.has(PermissionsBitField.Flags[k]));
+}
+// 授予身分組前的完整安全驗證(危險權限 + Bot 是否能授予),全專案唯一一份:
+// 以後要新增禁止的權限,只需改上面的 FORBIDDEN,所有授予身分組的地方(入境、政審、新手任務)同步生效。
+// 回傳錯誤說明或 null。ctx 只影響訊息語氣(例如「考試及格」「完成任務」),不影響判斷。
+function grantProblem(guild, role, ctx = '審核通過') {
+  const bad = dangerousPerms(role);
+  if (bad.length) return `身分組「${role.name}」含危險權限(${bad.map((k) => FORBIDDEN[k]).join('、')}),${ctx}就等於送出這些權限,拒絕設定。請改用一個不含管理類權限的身分組`;
+  return checkGrantable(guild, role);
 }
 // 目前能不能授予:Bot 需有「管理身分組」(或管理員),且目標身分組位置低於 Bot 最高身分組,且不是 managed
 function checkGrantable(guild, role) {
@@ -186,8 +193,7 @@ async function handle(it, client) {
         const guild = it.guild;
         const role = guild.roles.cache.get(c.roleId) || (await guild.roles.fetch(c.roleId).catch(() => null));
         if (!role) throw new Error('指定的身分組已不存在,請重新設定');
-        const bad = dangerousPerms(role); if (bad.length) throw new Error(`身分組含危險權限(${bad.map((k) => FORBIDDEN[k]).join('、')}),拒絕授予`);
-        const why = checkGrantable(guild, role); if (why) throw new Error(why);
+        { const why = grantProblem(guild, role, '審核通過'); if (why) throw new Error(why); }
         const member = await guild.members.fetch({ user: app.userId, force: true }).catch(() => null);   // force:不讀快取(Bot 沒有成員事件,快取會過期)
         if (!member) { app.status = 'pending'; await it.followUp({ content: '申請人已不在伺服器內,無法授予身分組。可按「駁回」結案。', flags: EPHEMERAL }); return true; }
         if (member.roles.cache.has(role.id)) note = `申請人原本就有「${role.name}」`;
@@ -213,4 +219,4 @@ async function handle(it, client) {
   return false;
 }
 
-module.exports = { handle, ensurePanel, cur, save, checkGrantable, dangerousPerms, panelPayload, FORBIDDEN, isAdmin };
+module.exports = { handle, ensurePanel, cur, save, checkGrantable, dangerousPerms, grantProblem, panelPayload, FORBIDDEN, isAdmin };

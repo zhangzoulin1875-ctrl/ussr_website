@@ -52,7 +52,13 @@ async function refresh(u) {
 
 // ── 建立 / 開始 ──
 // 私人頻道:@everyone 看不到;該新人、Bot 可看;管理員(含管理員權限者)本來就看得到。
-async function start(guild, userId, { by = '入境通過' } = {}) {
+const starting = new Set();                        // 正在建立頻道的使用者(同步檢查+設定,避免兩個呼叫同時通過「是否已有頻道」的檢查而建出多個頻道)
+async function start(guild, userId, opts = {}) {
+  if (starting.has(userId)) return { ok: false, why: '正在替這位成員建立任務頻道,請稍候' };
+  starting.add(userId);
+  try { return await startInner(guild, userId, opts); } finally { starting.delete(userId); }
+}
+async function startInner(guild, userId, { by = '入境通過' } = {}) {
   const c = cur();
   if (!c.enabled) return { ok: false, why: '新手任務未開放' };
   if (!c.roleId) return { ok: false, why: '尚未設定勳章身分組' };
@@ -86,14 +92,17 @@ async function start(guild, userId, { by = '入境通過' } = {}) {
 
 // ── 完成判斷 ──
 async function finishIfAll(guild, u) {
-  if (doneCount(u) < TASKS.length || u.awarded) return false;
+  if (doneCount(u) < TASKS.length || u.awarded || u.finishing) return false;
+  u.finishing = true;                              // 同步設定:兩則訊息同時完成最後兩項時,只有第一個呼叫會往下走
+  try { return await finishInner(guild, u); } finally { u.finishing = false; }
+}
+async function finishInner(guild, u) {
   const c = cur(); const role = guild.roles.cache.get(c.roleId) || (await guild.roles.fetch(c.roleId).catch(() => null));
   const member = await guild.members.fetch({ user: u.userId, force: true }).catch(() => null);
   let note = '';
   try {
     if (!role) throw new Error('勳章身分組已不存在');
-    const entry = require('./entry'); const bad = entry.dangerousPerms(role); if (bad.length) throw new Error('勳章身分組含危險權限:' + bad.map((k) => entry.FORBIDDEN[k]).join('、'));
-    const why = entry.checkGrantable(guild, role); if (why) throw new Error(why);
+    { const why = require('./entry').grantProblem(guild, role, '完成任務'); if (why) throw new Error(why); }
     if (!member) throw new Error('成員已不在伺服器內');
     if (member.roles.cache.has(role.id)) note = `原本就有「${role.name}」`; else { await member.roles.add(role, '完成新手任務'); note = `已授予「${role.name}」`; }
     u.awarded = true; u.awardedAt = Date.now(); u.deleteAt = Date.now() + DONE_KEEP_MS;

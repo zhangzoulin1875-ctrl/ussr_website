@@ -1,7 +1,7 @@
 // 自動入黨政審:申請頻道的持久化按鈕 → 私密逐題作答(30 題,單選+多選)→ 及格(預設 60 分)自動授予黨員身分組。
 // 不公布分數與錯題:考生只看到固定的「已提交」訊息;成績與作答明細只送內部頻道。
 // 題庫(含正解)存資料庫,不進公開倉庫;由 /admin → 入黨政審 → 匯入題庫 上傳。
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, AttachmentBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, EmbedBuilder, MessageFlags, AttachmentBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const crypto = require('crypto');
 const db = require('./db');
 const entry = require('./entry');                  // 沿用:危險權限清單與「Bot 能否授予」檢查
@@ -13,7 +13,7 @@ const TOTAL = 30, PASS_DEFAULT = 60;
 // 人工審核簡答(不計分):所有考生都要寫,不論分數,才不會因為「被要求寫簡答」而洩漏自己及格。
 const ESSAY = ['你加入本聯盟的動機,以及你對蘇聯的看法?', '你目前或曾經是否隸屬任何與本聯盟敵對的國家、組織或社群?請如實說明。', '請簡述你的政治立場,以及你願意為聯盟做出什麼貢獻?'];
 const ESSAY_MAX = 400, ESSAY_MS = 10 * 60 * 1000;
-const Q_MS = 90 * 1000, SESSION_MS = 40 * 60 * 1000, FAIL_COOLDOWN_MS = 24 * 60 * 60 * 1000, LOG_KEEP = 300;
+const Q_MS = 90 * 1000, SESSION_MS = 40 * 60 * 1000, FAIL_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 const load = () => ({ applyChannelId: null, logChannelId: null, roleId: null, panelMessageId: null, panelChannelId: null, enabled: false, passScore: PASS_DEFAULT, taken: {}, pending: {}, seq: 0, ...(db.getEdited(KEY) || {}) });
 let state = null; const cur = () => (state || (state = load()));
@@ -200,8 +200,7 @@ async function review(it, client, approve, id) {
       const guild = it.guild;
       const role = guild.roles.cache.get(c.roleId) || (await guild.roles.fetch(c.roleId).catch(() => null));
       if (!role) throw new Error('指定的身分組已不存在,請先重新設定');
-      const bad = entry.dangerousPerms(role); if (bad.length) throw new Error(`身分組含危險權限(${bad.map((k) => entry.FORBIDDEN[k]).join('、')}),拒絕授予`);
-      const why = entry.checkGrantable(guild, role); if (why) throw new Error(why);
+      { const why = entry.grantProblem(guild, role, '審核通過'); if (why) throw new Error(why); }
       const member = await guild.members.fetch({ user: p.userId, force: true }).catch(() => null);
       if (!member) { p.deciding = false; await it.followUp({ content: '考生已不在伺服器內,無法授予身分組。可按「駁回」結案。', flags: EPHEMERAL }).catch(() => {}); return true; }
       if (member.roles.cache.has(role.id)) note = `原本就有「${role.name}」`;

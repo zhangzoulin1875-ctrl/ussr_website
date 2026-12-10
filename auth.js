@@ -1,7 +1,5 @@
 // Discord OAuth2 綁定 + 簽名 session + 簡易 JSON 儲存
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const db = require('./db');
 
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1578917087198580798';
