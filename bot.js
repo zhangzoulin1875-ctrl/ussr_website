@@ -8,6 +8,7 @@ const aimem = require('./aimemory');
 const websearch = require('./websearch');
 const aiquota = require('./aiquota');
 const aipanel = require('./aipanel');
+const aimod = require('./aimod');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -111,7 +112,7 @@ async function directNvidia(p, timeoutMs) {
   const isProbe = action === 'probe'; const text = isProbe ? '你好' : String(p.text || '').slice(0, 2000); const persona = isProbe ? '' : String(p.persona || '').slice(0, 6000);
   const hist = Array.isArray(p.history) ? p.history.slice(-12).map((h) => ({ role: h.role === 'model' ? 'assistant' : 'user', content: String(h.text || '').slice(0, 800) })) : [];
   const messages = [...(persona ? [{ role: 'system', content: persona }] : []), ...hist, { role: 'user', content: text }];
-  const body = { model, messages, max_tokens: isProbe ? 64 : 1200, temperature: 0.7 };
+  const body = { model, messages, max_tokens: isProbe ? 64 : Math.min(1200, Number(p.maxTokens) || 1200), temperature: Number.isFinite(Number(p.temperature)) ? Number(p.temperature) : 0.7 };
   if (!nvNoThink.has(model)) body.chat_template_kwargs = { enable_thinking: false };    // 推理模型不關思考會把 token 燒在思考上,正文可能是空的(實測 lightning 6 秒且正文 0)
   let { status, j } = await nvPost(body, timeoutMs);
   if (status === 400 && body.chat_template_kwargs) {       // 該模型不接受這個旗標:記住並不帶旗標重試一次
@@ -136,7 +137,9 @@ async function directGemini(p, timeoutMs) {
   if (action === 'chat' || action === 'probe') {
     const model = String(p.model || ''); if (!MODEL_RE.test(model)) { const e = new Error('bad_model'); e.status = 'relay400'; throw e; }
     const isProbe = action === 'probe'; const text = isProbe ? '你好' : String(p.text || '').slice(0, 2000); const persona = isProbe ? '' : String(p.persona || '').slice(0, 6000);
-    const body = { generationConfig: { maxOutputTokens: isProbe ? 200 : 1200 } };
+    const body = { generationConfig: { maxOutputTokens: isProbe ? 200 : Math.min(1200, Number(p.maxTokens) || 1200) } };
+    if (Number.isFinite(Number(p.temperature)) && !isProbe) body.generationConfig.temperature = Number(p.temperature);
+    if (p.json && !isProbe) body.generationConfig.responseMimeType = 'application/json';
     // 對話歷史(短期記憶):[{role:'user'|'model', text}],最多 12 則,每則截斷
     const hist = Array.isArray(p.history) ? p.history.slice(-12).map((h) => ({ role: h.role === 'model' ? 'model' : 'user', parts: [{ text: String(h.text || '').slice(0, 800) }] })) : [];
     const isGemma = /^gemma/.test(model);
@@ -281,6 +284,23 @@ async function registerCommands() {
         .addBooleanOption((o) => o.setName('probe').setDescription('true=實測每個模型(每個耗 1 次請求,5 分鐘內只能一次)')))
       .addSubcommand((s) => s.setName('search').setDescription('開關 AI 聯網(查維基百科、新聞、天氣)')
         .addBooleanOption((o) => o.setName('on').setDescription('true=開啟、false=關閉').setRequired(true))),
+    new SlashCommandBuilder().setName('moderation').setDescription('AI 言論審核設定(僅機器人擁有者)')
+      .setDMPermission(false)
+      .addSubcommand((s) => s.setName('status').setDescription('查看審核狀態、今日統計與額度使用'))
+      .addSubcommand((s) => s.setName('channel').setDescription('設定審核報告頻道並啟用審核')
+        .addChannelOption((o) => o.setName('channel').setDescription('報告頻道(建議限管理層可見)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true)))
+      .addSubcommand((s) => s.setName('off').setDescription('停用 AI 審核'))
+      .addSubcommand((s) => s.setName('models').setDescription('設定審核專用模型鏈(獨立於聊天;最多 4 個,依序嘗試)')
+        .addStringOption((o) => o.setName('list').setDescription('用逗號分隔,例如 nvidia:nvidia/nemotron-3.5-bolt-e4b,nvidia:poolside/laguna-xs-2.1').setRequired(true).setMaxLength(400)))
+      .addSubcommand((s) => s.setName('limits').setDescription('調整額度控管')
+        .addIntegerOption((o) => o.setName('daily_cap').setDescription('每日最多送 AI 幾則(預設 150)').setMinValue(0).setMaxValue(5000))
+        .addNumberOption((o) => o.setName('sample').setDescription('一般訊息的抽樣比例 0 到 1(預設 0.05)').setMinValue(0).setMaxValue(1))
+        .addIntegerOption((o) => o.setName('min_severity').setDescription('最低報告等級 1 到 3(預設 1)').setMinValue(1).setMaxValue(3)))
+      .addSubcommand((s) => s.setName('ignore').setDescription('排除頻道或身分組(不審核)')
+        .addChannelOption((o) => o.setName('channel').setDescription('要排除/取消排除的頻道'))
+        .addRoleOption((o) => o.setName('role').setDescription('要排除/取消排除的身分組(例如管理員)')))
+      .addSubcommand((s) => s.setName('test').setDescription('用一段文字測試審核鏈(只回傳給你,耗 1 次 AI 請求)')
+        .addStringOption((o) => o.setName('text').setDescription('要測試的文字').setRequired(true).setMaxLength(500))),
     new SlashCommandBuilder().setName('memory').setDescription('管理書記處 AI 記得關於你的事(只影響你自己)')
       .setDMPermission(false)
       .addSubcommand((s) => s.setName('list').setDescription('查看 AI 記住了你的哪些事'))
@@ -509,6 +529,84 @@ function panelDeps(client) {
   };
 }
 
+// ── AI 言論審核(獨立模型鏈、獨立冷卻、背景佇列;與聊天完全分開,失敗不影響聊天)──
+const modCool = new Map();                         // 審核專用冷卻(與聊天的 cooldown 分開)
+const MOD_ATTEMPT_MS = 8000, MOD_QUEUE_MAX = 50, MOD_CONCURRENCY = 3;
+const MOD_COOL = { 429: 90000, 503: 30000, 500: 30000, 404: 600000, network: 30000, empty: 15000, parse: 15000 };
+const modQueue = []; let modActive = 0;
+// 呼叫審核鏈:依序嘗試;回傳 { verdict, model } 或 null(全部失敗)
+async function moderateText(text, models) {
+  for (const model of models) {
+    if ((modCool.get(model) || 0) > Date.now()) continue;
+    try {
+      const j = await relay({ action: 'chat', model, text: aimod.wrap(text), persona: aimod.SYSTEM, json: true, maxTokens: 160, temperature: 0 }, MOD_ATTEMPT_MS);
+      if (!j.ok) { const e = new Error(j.message || 'err'); e.status = j.message === 'empty_response' ? 'empty' : j.status; throw e; }
+      const v = aimod.parseVerdict(j.text); if (!v) { const e = new Error('parse'); e.status = 'parse'; throw e; }
+      modCool.delete(model); return { verdict: v, model };
+    } catch (e) {
+      const st = e.status;
+      if (st === 400 || st === 403 || st === 'norelay') { console.warn('[Mod] 模型 ' + model + ' 請求被拒(' + st + '),略過'); modCool.set(model, Date.now() + 600000); continue; }
+      modCool.set(model, Date.now() + (MOD_COOL[st] || 30000)); console.warn('[Mod] 模型 ' + model + ' 失敗(' + st + '),改試下一個');
+    }
+  }
+  return null;
+}
+const SEV = [{ n: '正常', c: 0x2e7d32, i: '🟢' }, { n: '輕微', c: 0xf9a825, i: '🟡' }, { n: '明顯', c: 0xef6c00, i: '🟠' }, { n: '嚴重', c: 0xb71c1c, i: '🔴' }];
+const fence = (t) => '```\n' + aimod.clip(String(t).replace(/`{3,}/g, "'''"), 350) + '\n```';
+async function modReport(client, msg, why, res) {
+  const c = aimod.cfg(); if (!c.channelId) return;
+  const ch = await client.channels.fetch(c.channelId).catch(() => null); if (!ch || !ch.isTextBased()) return;
+  const v = res.verdict, sv = SEV[v.severity];
+  const e = new EmbedBuilder().setColor(sv.c).setTitle(sv.i + ' 疑似違規:' + sv.n + '(' + v.severity + '/3)|' + v.category)
+    .setDescription('**原因**:' + (v.reason || '(無)') + (v.confidence != null ? '\n**信心**:' + Math.round(v.confidence * 100) + '%' : '') + '\n**觸發**:' + why)
+    .addFields(
+      { name: '發言者', value: '<@' + msg.author.id + '>(' + msg.author.id + ')', inline: true },
+      { name: '頻道', value: '<#' + msg.channelId + '>', inline: true },
+      { name: '訊息', value: '[跳到訊息](' + msg.url + ')', inline: true },
+      { name: '內容(原文,已截斷)', value: fence(msg.content) })
+    .setFooter({ text: '審核模型 ' + res.model.replace(/^nvidia:/, '') + '|僅供管理員人工複核,Bot 不會自動處罰' }).setTimestamp();
+  await ch.send({ embeds: [e], allowedMentions: { parse: [] } });          // 不通知任何人(發言者只用 <@> 顯示)
+}
+// AI 不可用時,規則命中的訊息仍通知(標註「僅規則預篩,未經 AI」),避免嚴重內容被漏掉
+async function modFallbackReport(client, job, reason = 'fail') {
+  const c = aimod.cfg(); const ch = c.channelId && await client.channels.fetch(c.channelId).catch(() => null); if (!ch || !ch.isTextBased()) return;
+  const e = new EmbedBuilder().setColor(0x546e7a).setTitle(reason === 'cap' ? '⚪ 規則預篩命中(今日 AI 審核額度已用完,未經 AI 判斷)' : '⚪ 規則預篩命中(AI 暫不可用,未經 AI 判斷)')
+    .setDescription('**命中規則**:' + job.hits.join('、'))
+    .addFields({ name: '發言者', value: '<@' + job.msg.author.id + '>', inline: true }, { name: '頻道', value: '<#' + job.msg.channelId + '>', inline: true }, { name: '訊息', value: '[跳到訊息](' + job.msg.url + ')', inline: true },
+      { name: '內容(原文,已截斷)', value: fence(job.msg.content) })
+    .setFooter({ text: '僅規則比對,誤判率較高,請人工複核' }).setTimestamp();
+  await ch.send({ embeds: [e], allowedMentions: { parse: [] } }).catch(() => {});
+}
+async function modWorker(client) {
+  if (modActive >= MOD_CONCURRENCY) return;
+  const job = modQueue.shift(); if (!job) return;
+  modActive++;
+  try {
+    const c = aimod.cfg();
+    if (aimod.capLeft(c) <= 0) { await aimod.bump('capHit'); if (job.hits.length) await modFallbackReport(client, job, 'cap'); return; }   // 今日 AI 額度用盡:只剩規則預篩
+    await aimod.bump('ai');
+    const res = await moderateText(job.msg.content, c.models);
+    if (!res) { await aimod.bump('aiFail'); if (job.hits.length) await modFallbackReport(client, job); return; }
+    await aimod.bumpSev(res.verdict.severity);
+    if (res.verdict.severity > 0 && res.verdict.severity >= c.minSeverity) { await aimod.bump('flagged'); await modReport(client, job.msg, job.why, res); }
+  } catch (e) { console.error('[Mod] 處理失敗:', e.message); }
+  finally { modActive--; setImmediate(() => modWorker(client)); }
+}
+// messageCreate 入口(同步、輕量):只做本地判斷;要送 AI 的才進佇列
+function modIntake(client, message) {
+  const c = aimod.cfg(); if (!c.enabled || !c.channelId || !c.models.length) return;
+  if (!message.guildId || message.author.bot || message.webhookId || message.system) return;     // 不審核私訊、Bot、webhook、系統訊息
+  if (message.channelId === c.channelId) return;                                                    // 不審核報告頻道本身
+  aimod.bump('seen');
+  const d = aimod.decide({ content: message.content, userId: message.author.id, channelId: message.channelId, roleIds: message.member ? [...message.member.roles.cache.keys()] : [] }, c);
+  if (d.act === 'skip') { aimod.bump('skipped'); return; }
+  if (d.act === 'pass') return;
+  aimod.bump(d.why === '抽樣' ? 'sampled' : 'prefiltered');
+  if (modQueue.length >= MOD_QUEUE_MAX) { modQueue.shift(); aimod.bump('dropped'); }               // 爆量:丟最舊的,保護 Bot 與額度
+  modQueue.push({ msg: { content: message.content, author: { id: message.author.id }, channelId: message.channelId, url: message.url }, why: d.why, hits: d.hits || [] });
+  setImmediate(() => modWorker(client));
+}
+
 function startBot() {
   // 同一個 token 只能有一個 gateway session。官網主機(Render)設 BOT_ENABLED=0,
   // 只保留 REST 權限查詢;Bot 由另一台主機(例如 Hugging Face Space)負責,兩邊才不會互踢。
@@ -556,6 +654,77 @@ function startBot() {
     try {
       if ((it.isButton() || it.isStringSelectMenu() || it.isModalSubmit()) && String(it.customId || '').startsWith('aim:') && (await aipanel.handle(it, panelDeps(client)))) return;
       if ((it.isButton() || it.isModalSubmit()) && (await entry.handle(it, client))) return;
+      if (it.isChatInputCommand() && it.commandName === 'moderation') {
+        if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
+        const sub = it.options.getSubcommand(); const c = aimod.cfg();
+        if (sub === 'status') {
+          const t = aimod.today(); const left = aimod.capLeft(c);
+          const lines = [
+            `**狀態**:${c.enabled && c.channelId ? '✅ 啟用' : '⏸ 未啟用'}|報告頻道:${c.channelId ? `<#${c.channelId}>` : '(未設定)'}`,
+            `**審核模型鏈**(獨立於聊天,依序嘗試):${c.models.length ? '\n' + c.models.map((m, i) => `${i + 1}. \`${m.replace(/^nvidia:/, '')}\`${(modCool.get(m) || 0) > Date.now() ? ` ⏸冷卻 ${Math.ceil(((modCool.get(m) || 0) - Date.now()) / 1000)}s` : ''}`).join('\n') : '(未設定)'}`,
+            `**額度控管**:今日 AI 已用 ${t.ai}/${c.dailyCap}(剩 ${left})|抽樣 ${Math.round(c.sample * 100)}%|最低報告等級 ${c.minSeverity}`,
+            `**今日漏斗**:看過 ${t.seen} → 略過 ${t.skipped} → 預篩命中 ${t.prefiltered}、抽樣 ${t.sampled} → 送 AI ${t.ai}(失敗 ${t.aiFail}、額度滿 ${t.capHit}、佇列丟棄 ${t.dropped || 0})`,
+            `**今日判定**:🟢${t.sev[0]} 🟡${t.sev[1]} 🟠${t.sev[2]} 🔴${t.sev[3]}|已報告 ${t.flagged} 則`,
+            `**排除**:頻道 ${c.ignoreChannels.length ? c.ignoreChannels.map((x) => `<#${x}>`).join(' ') : '無'}|身分組 ${c.ignoreRoles.length ? c.ignoreRoles.map((x) => `<@&${x}>`).join(' ') : '無'}`,
+          ];
+          return it.reply({ content: lines.join('\n').slice(0, 1990), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+        }
+        if (sub === 'channel') {
+          await it.deferReply({ flags: EPHEMERAL }); const ch = it.options.getChannel('channel');
+          const p = ch.permissionsFor(it.guild.members.me);
+          if (!p || !p.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) return it.editReply(`❌ Bot 在 <#${ch.id}> 沒有 檢視頻道/發送訊息/嵌入連結 權限。`);
+          const everyone = ch.permissionsFor(it.guild.roles.everyone).has('ViewChannel');
+          const warn = [];
+          if (!c.models.length) { await aimod.patch({ channelId: ch.id, enabled: false }); return it.editReply('已儲存報告頻道,但還沒設定審核模型,**尚未啟用**。請先用 `/moderation models`(建議 `nvidia:nvidia/nemotron-3.5-bolt-e4b,nvidia:poolside/laguna-xs-2.1`)。'); }
+          await aimod.patch({ channelId: ch.id, enabled: true });
+          if (everyone) warn.push('⚠ 這個頻道所有人都看得到,報告會包含被檢舉訊息的原文,**強烈建議限管理層可見**。');
+          if (!(GEMINI_KEY || NVIDIA_KEY)) warn.push('⚠ 沒有任何 AI 金鑰,只會有規則預篩。');
+          return it.editReply(`✅ 已啟用 AI 審核,報告送到 <#${ch.id}>。\nBot 只報告、不會自動處罰或刪訊息。訊息原文只會出現在報告裡,不會被儲存。` + (warn.length ? '\n' + warn.join('\n') : ''));
+        }
+        if (sub === 'off') { await aimod.patch({ enabled: false }); return it.reply({ content: '已停用 AI 審核(設定保留)。', flags: EPHEMERAL }); }
+        if (sub === 'models') {
+          const raw = it.options.getString('list').split(',').map((x) => x.trim().replace(/^models\//, '')).filter(Boolean);
+          const uniq = [...new Set(raw)];
+          if (!uniq.length) return it.reply({ content: '請至少給一個模型。', flags: EPHEMERAL });
+          if (uniq.length > 4) return it.reply({ content: '審核模型鏈最多 4 個。', flags: EPHEMERAL });
+          const bad = uniq.filter((m) => !validModel(m)); if (bad.length) return it.reply({ content: `名稱格式不合法:${bad.map((x) => `\`${x.slice(0, 40)}\``).join('、')}`, flags: EPHEMERAL });
+          await it.deferReply({ flags: EPHEMERAL });
+          const res = await Promise.all(uniq.map(async (m) => [m, await probeModelRaw(m)]));          // 實測(每個 1 次請求),用 Raw 避免污染聊天的狀態與冷卻
+          const dead = res.filter(([, r]) => !r.ok);
+          if (dead.length === res.length) return it.editReply(`全部模型目前都不可用,未變更:\n${dead.map(([m, r]) => `• \`${m}\`:${r.note}`).join('\n')}`);
+          const okList = res.filter(([, r]) => r.ok).map(([m]) => m);
+          const gem = okList.filter((m) => !isNv(m));
+          await aimod.patch({ models: okList }); for (const m of okList) modCool.delete(m);
+          return it.editReply(`✅ 審核模型鏈:\n${res.map(([m, r], i) => `${r.ok ? '🟢' : '🔴'} \`${m.replace(/^nvidia:/, '')}\` ${r.ok ? (r.ms / 1000).toFixed(1) + 's' : '不可用:' + r.note}`).join('\n')}` +
+            (dead.length ? '\n不可用的已自動排除。' : '') +
+            (gem.length ? '\n⚠ 含 Gemini 模型:審核流量大,會與聊天共用同一專案的 Gemini 額度,可能把聊天額度吃光。建議只用 NVIDIA。' : ''));
+        }
+        if (sub === 'limits') {
+          const p = {}; const cap = it.options.getInteger('daily_cap'), sp = it.options.getNumber('sample'), ms = it.options.getInteger('min_severity');
+          if (cap !== null) p.dailyCap = cap; if (sp !== null) p.sample = sp; if (ms !== null) p.minSeverity = ms;
+          if (!Object.keys(p).length) return it.reply({ content: '請至少指定一個要調整的項目。', flags: EPHEMERAL });
+          await aimod.patch(p); const n = aimod.cfg();
+          return it.reply({ content: `已更新:每日上限 ${n.dailyCap}|抽樣 ${Math.round(n.sample * 100)}%|最低報告等級 ${n.minSeverity}`, flags: EPHEMERAL });
+        }
+        if (sub === 'ignore') {
+          const ch = it.options.getChannel('channel'), ro = it.options.getRole('role');
+          if (!ch && !ro) return it.reply({ content: '請指定頻道或身分組(再執行一次同一個可取消排除)。', flags: EPHEMERAL });
+          const out = []; const flip = (arr, id) => (arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id]);
+          const p = {};
+          if (ch) { p.ignoreChannels = flip(c.ignoreChannels, ch.id).slice(0, 100); out.push(`頻道 <#${ch.id}> ${p.ignoreChannels.includes(ch.id) ? '已排除' : '已取消排除'}`); }
+          if (ro) { p.ignoreRoles = flip(c.ignoreRoles, ro.id).slice(0, 50); out.push(`身分組 <@&${ro.id}> ${p.ignoreRoles.includes(ro.id) ? '已排除' : '已取消排除'}`); }
+          await aimod.patch(p); return it.reply({ content: out.join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+        }
+        if (sub === 'test') {
+          await it.deferReply({ flags: EPHEMERAL });
+          if (!c.models.length) return it.editReply('還沒設定審核模型,請先 `/moderation models`。');
+          const text = it.options.getString('text'); const t0 = Date.now(); const hit = aimod.prefilter(text);
+          const res = await moderateText(text, c.models);
+          if (!res) return it.editReply(`審核鏈全部失敗(都在冷卻或不可用)。\n規則預篩:${hit.length ? hit.join('、') : '未命中'}`);
+          const v = res.verdict;
+          return it.editReply(`${SEV[v.severity].i} **${SEV[v.severity].n}(${v.severity}/3)**|類別:${v.category}${v.confidence != null ? `|信心 ${Math.round(v.confidence * 100)}%` : ''}\n原因:${v.reason || '(無)'}\n規則預篩:${hit.length ? hit.join('、') : '未命中'}|模型 \`${res.model.replace(/^nvidia:/, '')}\`|${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        }
+      }
       if (it.isChatInputCommand() && it.commandName === 'memory') {
         const sub = it.options.getSubcommand(); const uid = it.user.id; const NOMENT = { parse: [] };
         if (sub === 'list') { const m = aimem.get(uid); return it.reply({ content: m.length ? `AI 記得關於你的 ${m.length} 件事:\n${m.map((x, i) => `${i + 1}. ${x.text}`).join('\n')}\n\n(只有你自己看得到,也只會用在你自己的對話。)` : '書記處檔案裡沒有關於你的記錄。對機器人說「記住:…」,它就會記下來。', flags: EPHEMERAL, allowedMentions: NOMENT }); }
@@ -659,6 +828,7 @@ function startBot() {
   });
 
   client.on('messageCreate', async (message) => {
+    try { modIntake(client, message); } catch (e) { console.error('[Mod] intake:', e.message); }
     if (message.author.bot || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
     if (!AI_ENABLED) return; // AI 暫停:保持安靜,不回覆也不呼叫外部服務
     if (!AI_READY) return message.reply('中央書記處系統異常:未設定 AI 金鑰。');
