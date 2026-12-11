@@ -2,6 +2,8 @@
 
 Discord 模擬國家官網(Node.js + Express)。
 
+> **AI 開發者注意**：修改本專案前必須先讀 [`更新報告.md`](更新報告.md)（AI 交接日誌），並在每次修改的同一個 commit 內同步更新該檔。
+
 ## 本機執行
 ```
 npm install
