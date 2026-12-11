@@ -15,6 +15,7 @@ const aivision = require('./aivision');
 const aiwho = require('./aiwho');
 const quest = require('./quest');
 const autorole = require('./autorole');
+const aiknow = require('./aiknowledge');
 const { EmbedBuilder, PermissionsBitField, ChannelType } = require('discord.js');
 
 const DISCORD_TOKEN = process.env.DISCORD_BOT_TOKEN;
@@ -490,6 +491,52 @@ async function handleExamCommand(it, client) {
     if (!(uid in c.taken)) return it.editReply('這個使用者沒有冷卻或通過紀錄。');
     if (c.taken[uid] === -2 || Object.values(c.pending || {}).some((p) => p.userId === uid)) return it.editReply('❌ 這個使用者正在待人工審核,請先到內部紀錄頻道按「通過 / 駁回」。');
     delete c.taken[uid]; await exam.save(); return it.editReply('✅ 已解除,對方可以重新應考。');
+  }
+  return it.editReply('未知的子指令。');
+}
+
+// ── AI 知識庫(經 /admin 面板轉進來,commandName='aiknow')──
+async function handleAiKnowCommand(it, client) {
+  if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) return it.reply({ content: '此指令僅限機器人擁有者使用。', flags: EPHEMERAL });
+  const sub = it.options.getSubcommand();
+  const num = () => { const v = String(it.options.getString('id') || '').trim().replace(/^#/, ''); return /^\d{1,6}$/.test(v) ? Number(v) : null; };
+  const line = (x) => `**#${x.id}** ${x.enabled ? '🟢' : '⏸'} [${x.category}] ${x.topic}`;
+  if (sub === 'list') {
+    const items = aiknow.list(); const on = items.filter((x) => x.enabled).length;
+    if (!items.length) return it.reply({ content: `知識庫是空的。用「新增知識」寫入第一條(上限 ${aiknow.MAX_ITEMS} 條)。`, flags: EPHEMERAL });
+    const cats = {}; items.forEach((x) => { (cats[x.category] = cats[x.category] || []).push(x); });
+    const text = [`共 **${items.length}** 條(啟用 ${on}、停用 ${items.length - on}),上限 ${aiknow.MAX_ITEMS}。類別叫「${aiknow.ALWAYS_CAT}」的每次回覆都會帶入,其餘只在話題相關時帶入。`, '',
+      ...Object.entries(cats).map(([c, xs]) => `**【${c}】**\n${xs.map(line).join('\n')}`)].join('\n');
+    return it.reply({ content: text.length > 1900 ? text.slice(0, 1880) + '\n…(太長已截斷,請用「查看內文」逐條看)' : text, flags: EPHEMERAL, allowedMentions: { parse: [] } });
+  }
+  if (sub === 'show') {
+    const n = num(); if (!n) return it.reply({ content: '❌ 請輸入編號(數字)。', flags: EPHEMERAL });
+    const x = aiknow.list().find((y) => y.id === n); if (!x) return it.reply({ content: `❌ 找不到編號 ${n}。`, flags: EPHEMERAL });
+    return it.reply({ content: `${line(x)}\n建立 ${new Date(x.at).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}${x.updatedAt !== x.at ? `｜修改 ${new Date(x.updatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}` : ''}\n\n${x.body}`.slice(0, 1900), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+  }
+  await it.deferReply({ flags: EPHEMERAL });
+  if (sub === 'add') {
+    const r = await aiknow.add({ topic: it.options.getString('topic'), category: it.options.getString('category'), body: it.options.getString('body'), by: it.user.id });
+    return it.editReply(r.ok ? `✅ 已加入 **#${r.item.id}** [${r.item.category}] ${r.item.topic}。AI 在被問到相關話題時會參考它。` : `❌ ${r.why}`);
+  }
+  if (sub === 'edit') {
+    const n = num(); if (!n) return it.editReply('❌ 請輸入編號(數字)。');
+    const patch = { topic: it.options.getString('topic'), category: it.options.getString('category'), body: it.options.getString('body') };
+    if (![patch.topic, patch.category, patch.body].some((v) => v && String(v).trim())) return it.editReply('❌ 至少要填一個要修改的欄位(主題、類別或內文),空白的欄位不會被改動。');
+    const r = await aiknow.edit(n, patch); return it.editReply(r.ok ? `✅ 已更新 **#${r.item.id}** [${r.item.category}] ${r.item.topic}` : `❌ ${r.why}`);
+  }
+  if (sub === 'toggle') {
+    const n = num(); if (!n) return it.editReply('❌ 請輸入編號(數字)。');
+    const r = await aiknow.setEnabled(n, !!it.options.getBoolean('on')); return it.editReply(r.ok ? `✅ **#${r.item.id}** ${r.item.topic} 已${r.item.enabled ? '啟用' : '停用(保留內容,AI 暫時不參考)'}` : `❌ ${r.why}`);
+  }
+  if (sub === 'remove') {
+    const n = num(); if (!n) return it.editReply('❌ 請輸入編號(數字)。');
+    const r = await aiknow.remove(n); return it.editReply(r.ok ? `🗑 已刪除 **#${r.item.id}** [${r.item.category}] ${r.item.topic}` : `❌ ${r.why}`);
+  }
+  if (sub === 'preview') {
+    const q = String(it.options.getString('text') || '').trim(); if (!q) return it.editReply('❌ 請輸入一句測試用的提問。');
+    const p = aiknow.pick(q);
+    return it.editReply(p.length ? `這句話會讓 AI 參考以下 ${p.length} 條:\n${p.map(line).join('\n')}` : '這句話不會觸發任何知識(沒有「核心」條目,也沒有相關話題)。');
   }
   return it.editReply('未知的子指令。');
 }
@@ -995,6 +1042,7 @@ function startBot() {
       if (it.isChatInputCommand() && it.commandName === 'exam') return handleExamCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'quest') return handleQuestCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'autorole') return handleAutoroleCommand(it, client);
+      if (it.isChatInputCommand() && it.commandName === 'aiknow') return handleAiKnowCommand(it, client);
       if (it.isChatInputCommand() && it.commandName === 'security') {
         // 權限:僅機器人(應用程式)擁有者;且只能在本伺服器使用(私訊或其他伺服器一律拒絕)
         if (!it.inGuild() || it.guildId !== GUILD_ID || !(await isBotOwner(client, it.user.id))) {
@@ -1123,7 +1171,8 @@ function startBot() {
       // 聯網:自己查維基百科/新聞/天氣,失敗不影響回答(最多等 7 秒)
       let web = { items: [], block: '', used: [] };
       if (cfg.search) { try { web = await Promise.race([websearch.gather(content), new Promise((res) => setTimeout(() => res(web), 7000))]); } catch (e) { console.warn('[Bot AI] 聯網查詢失敗:', e.message); } }
-      const persona = PERSONA + SEARCH_RULES + who_.block + aimem.memoryBlock(uid, who) + web.block;
+      let know = ''; try { know = aiknow.block(content); } catch (e) { console.warn('[Bot AI] 知識庫讀取失敗:', e.message); }   // 失敗不影響回答
+      const persona = PERSONA + SEARCH_RULES + who_.block + aimem.memoryBlock(uid, who) + know + web.block;
       const hist = aimem.history(message.channelId);
       const pick = aivision.pickModels(models, hasImg);
       if (hasImg && pick.added.length) console.log(`[Bot AI] 附圖 ${vis.images.length} 張:設定清單中能看圖的模型不足,臨時補上 ${pick.added.length} 個視覺模型`);

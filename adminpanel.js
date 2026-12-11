@@ -54,6 +54,15 @@ const MENU = {
     give: { label: '手動替某人開任務', desc: '補開給已經入境的人', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
     reset: { label: '重置某人的任務', desc: '刪掉他的頻道與紀錄(已發的勳章不收回)', fields: [{ k: 'user_id', t: 'text', label: '使用者 ID(數字)', required: true, max: 25, placeholder: '例如 123456789012345678' }] },
   } },
+  aiknow: { name: 'AI 知識庫', fns: {
+    list: { label: '列出所有知識', desc: '依類別分組顯示編號、主題與啟用狀態' },
+    show: { label: '查看內文', desc: '用編號看某一條的完整內容', fields: [{ k: 'id', t: 'text', label: '編號(數字)', required: true, max: 8, placeholder: '例如 3' }] },
+    add: { label: '新增知識', desc: '寫入一條主題、類別、內文;類別叫「核心」的每次回覆都會帶入', fields: [{ k: 'topic', t: 'text', label: '主題(40 字內)', required: true, max: 40, placeholder: '例如 鐵路國有化' }, { k: 'category', t: 'text', label: '類別(20 字內;「核心」=每次都帶)', required: true, max: 20, placeholder: '例如 官方立場、背景設定、核心' }, { k: 'body', t: 'text', label: '內文(600 字內)', required: true, long: true, max: 600, placeholder: '要讓 AI 知道的事實、立場或觀念' }] },
+    edit: { label: '編輯知識', desc: '用編號修改;留空的欄位不會被改動', fields: [{ k: 'id', t: 'text', label: '編號(數字)', required: true, max: 8, placeholder: '例如 3' }, { k: 'topic', t: 'text', label: '新主題(留空=不改)', required: false, max: 40 }, { k: 'category', t: 'text', label: '新類別(留空=不改)', required: false, max: 20 }, { k: 'body', t: 'text', label: '新內文(留空=不改)', required: false, long: true, max: 600 }] },
+    toggle: { label: '啟用 / 停用', desc: '停用後保留內容,AI 暫時不參考', fields: [{ k: 'id', t: 'text', label: '編號(數字)', required: true, max: 8 }, { k: 'on', t: 'bool', label: '狀態', required: true, labels: ['🟢 啟用', '⏸ 停用'] }] },
+    remove: { label: '刪除知識', desc: '用編號永久刪除', fields: [{ k: 'id', t: 'text', label: '編號(數字)', required: true, max: 8 }] },
+    preview: { label: '預覽:這句話會觸發哪些', desc: '輸入一句測試提問,看 AI 會參考哪幾條(不耗 AI 額度)', fields: [{ k: 'text', t: 'text', label: '測試提問', required: true, long: true, max: 300 }] },
+  } },
   autorole: { name: '自動身分組', fns: {
     status: { label: '設定與統計', desc: '開放狀態、未登記身分組、目前有多少人需要修正' },
     setup: { label: '設定身分組', desc: '新成員加入時給的身分組(預設「未登記」),與「已登記」的身分組(預設「人民群眾」)', fields: [{ k: 'role', t: 'role', label: '新成員加入時給的身分組(未登記)', required: true }, { k: 'done_role', t: 'role', label: '已登記的身分組(人民群眾;有它就會移除未登記)', required: true }] },
