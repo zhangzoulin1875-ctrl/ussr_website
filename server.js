@@ -29,7 +29,7 @@ function layout(site, active, title, body) {
     ? `<div class="userbox"><img src="${esc(auth.avatarUrl(u))}" alt=""><a href="/account">${esc(u.globalName || u.username)}</a></div>`
     : `<a class="login-btn" href="/auth/discord">Discord 登入</a>`;
   const nav = NAV.map(([href, label]) =>
-    `<a href="${href}" class="${href === active ? 'active' : ''}">${label}</a>`).join('');
+    `<a href="${href}" class="${href === active ? 'active' : ''}"${href === active ? ' aria-current="page"' : ''}>${label}</a>`).join('');
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -39,12 +39,13 @@ function layout(site, active, title, body) {
 <meta name="description" content="${esc(site.name)}官方網站:Discord 模擬國家,政治模擬與角色扮演社群。">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' fill='%23b30000'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='%23ffd700'>☭</text></svg>">
 <link rel="stylesheet" href="/css/style.css">
+<script>document.documentElement.classList.add('js')</script>
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="/"><span class="star">☭</span><span><strong>${esc(site.abbr)}</strong><small>${esc(site.name)}</small></span></a>
-  <button class="menu-btn" aria-label="選單" onclick="document.body.classList.toggle('nav-open')">☰</button>
-  <nav>${nav}${userBox}</nav>
+  <button class="menu-btn" aria-label="選單" aria-expanded="false" aria-controls="site-nav" onclick="const o=document.body.classList.toggle('nav-open');this.setAttribute('aria-expanded',o)">☰</button>
+  <nav id="site-nav">${nav}${userBox}</nav>
 </header>
 <main>${body}</main>
 <footer>
@@ -124,7 +125,7 @@ app.get('/', (_req, res) => {
   </div>
   <img class="divider" src="/img/divider.svg" alt="" width="520" height="44" loading="lazy">
   <h2 class="section-title">立國三柱</h2>
-  <div class="cards reveal-group tilt-wrap">${site.pillars.map((p) => `<article class="card tilt" data-tilt="8"><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></article>`).join('')}</div>
+  <div class="cards pillars reveal-group tilt-wrap">${site.pillars.map((p) => `<article class="card tilt" data-tilt="8"><h3>${esc(p.title)}</h3><p>${esc(p.text)}</p></article>`).join('')}</div>
   <h2 class="section-title">國家建設</h2>
   <div class="poster reveal-group tilt-wrap">
     <figure class="tilt" data-tilt="6"><img src="/img/poster-industry.svg" alt="工業建設海報:齒輪、工廠與五角星" width="800" height="600" loading="lazy"><figcaption>工業 · 鋼鐵與齒輪</figcaption></figure>
@@ -139,7 +140,11 @@ app.get('/', (_req, res) => {
 });
 
 function newsItem(n) {
-  return `<article class="news"><div class="news-meta"><span class="tag">${esc(n.category)}</span><time>${esc(n.date)}</time></div><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p></article>`;
+  const m = String(n.date || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const dateBlock = m
+    ? `<div class="news-date" aria-hidden="true"><b>${m[3]}</b><span>${m[1]}.${m[2]}</span></div>`
+    : `<div class="news-date" aria-hidden="true"><b>★</b><span>${esc(n.date)}</span></div>`;
+  return `<article class="news">${dateBlock}<div class="news-main"><div class="news-meta"><span class="tag">${esc(n.category)}</span><time datetime="${esc(n.date)}">${esc(n.date)}</time></div><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p></div></article>`;
 }
 
 app.get('/government', (_req, res) => {
@@ -152,7 +157,7 @@ app.get('/government', (_req, res) => {
   <h2 class="section-title">主要職位</h2>
   <div class="cards reveal-group">${g.positions.map((p) => `<article class="card"><h3>${esc(p.title)}</h3><p class="holder">現任:${esc(p.holder)}</p><p>${esc(p.desc)}</p></article>`).join('')}</div>
   <h2 class="section-title">人民委員部</h2>
-  <div class="cards reveal-group">${g.commissariats.map((c) => `<article class="card"><h3>${esc(c.name)}</h3><p>${esc(c.desc)}</p></article>`).join('')}</div>
+  <ol class="commissariats reveal-group">${g.commissariats.map((c) => `<li><div><h3>${esc(c.name)}</h3><p>${esc(c.desc)}</p></div></li>`).join('')}</ol>
   <h2 class="section-title">加盟共和國</h2>
   <ul class="republics">${g.republics.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
 </section>`;
@@ -163,12 +168,12 @@ app.get('/constitution', (_req, res) => {
   const site = load('site.json');
   const c = load('constitution.json');
   const body = `${pageHead(c.title)}
-<section class="container narrow">
+<section class="container narrow constitution-page">
   <blockquote class="preamble">${esc(c.preamble)}</blockquote>
   ${c.chapters.map((ch) => `<h2 class="section-title">${esc(ch.name)}</h2><ol class="articles">${ch.articles.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>`).join('')}
   <h2 class="section-title">現行法令</h2>
-  <table class="laws"><thead><tr><th>編號</th><th>名稱</th><th>日期</th><th>摘要</th></tr></thead>
-  <tbody>${c.laws.map((l) => `<tr><td>${esc(l.id)}</td><td>${esc(l.title)}</td><td>${esc(l.date)}</td><td>${esc(l.summary)}</td></tr>`).join('')}</tbody></table>
+  <div class="table-wrap" tabindex="0" aria-label="現行法令表，可橫向捲動"><table class="laws"><thead><tr><th>編號</th><th>名稱</th><th>日期</th><th>摘要</th></tr></thead>
+  <tbody>${c.laws.map((l) => `<tr><td>${esc(l.id)}</td><td>${esc(l.title)}</td><td>${esc(l.date)}</td><td>${esc(l.summary)}</td></tr>`).join('')}</tbody></table></div>
 </section>`;
   res.send(layout(site, '/constitution', '憲法與法律', body));
 });
@@ -256,8 +261,8 @@ app.get('/admin/discord', auth.requireAdmin, async (req, res) => {
   <ul class="republics">${[...adminIds].map((id) => { const x = db.getUser(id); return `<li>${esc(id)} · ${esc(x.globalName || x.username)}</li>`; }).join('') || '<li>(尚無)</li>'}</ul>
   <p class="small-note">管理員不再由環境變數指定:凡在聯盟伺服器擁有「管理員」權限(或為擁有者)者,登入後即可進後台,權限每次即時向 Discord 確認。</p>
   <h2 class="section-title">已綁定用戶</h2>
-  <table class="laws"><thead><tr><th></th><th>名稱</th><th>Discord ID</th><th>伺服器</th><th>綁定時間</th><th>最近登入</th></tr></thead>
-  <tbody>${users.map((x) => `<tr><td><img class="mini" src="${esc(auth.avatarUrl(x))}" alt=""></td><td>${esc(x.globalName || x.username)}<br><small>@${esc(x.username)}</small></td><td>${esc(x.id)}</td><td>${x.inGuild ? '✔' : '✘'}</td><td>${esc(x.boundAt.slice(0, 10))}</td><td>${esc(x.lastLogin.slice(0, 16).replace('T', ' '))}</td></tr>`).join('') || '<tr><td colspan="6">尚無資料</td></tr>'}</tbody></table>
+  <div class="table-wrap" tabindex="0" aria-label="已綁定用戶表，可橫向捲動"><table class="laws"><thead><tr><th></th><th>名稱</th><th>Discord ID</th><th>伺服器</th><th>綁定時間</th><th>最近登入</th></tr></thead>
+  <tbody>${users.map((x) => `<tr><td><img class="mini" src="${esc(auth.avatarUrl(x))}" alt=""></td><td>${esc(x.globalName || x.username)}<br><small>@${esc(x.username)}</small></td><td>${esc(x.id)}</td><td>${x.inGuild ? '✔' : '✘'}</td><td>${esc(x.boundAt.slice(0, 10))}</td><td>${esc(x.lastLogin.slice(0, 16).replace('T', ' '))}</td></tr>`).join('') || '<tr><td colspan="6">尚無資料</td></tr>'}</tbody></table></div>
 </section>`;
   res.send(layout(site, '/admin', '管理後台', body));
 });

@@ -1,4 +1,8 @@
-document.querySelectorAll('nav a').forEach((a) => a.addEventListener('click', () => document.body.classList.remove('nav-open')));
+document.querySelectorAll('nav a').forEach((a) => a.addEventListener('click', () => {
+  document.body.classList.remove('nav-open');
+  const btn = document.querySelector('.menu-btn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}));
 
 // 導覽列滾動狀態、回到頂端、進場動畫
 (() => {
@@ -9,6 +13,6 @@ document.querySelectorAll('nav a').forEach((a) => a.addEventListener('click', ()
   const targets = document.querySelectorAll('.reveal-group, .section-title');
   document.querySelectorAll('.reveal-group').forEach((g) => [...g.children].forEach((c, i) => c.style.setProperty('--d', Math.min(i, 10))));
   if (!('IntersectionObserver' in window)) { targets.forEach((t) => t.classList.add('in')); return; }
-  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: 0.12 });
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: 0.05, rootMargin: '120px 0px' });
   targets.forEach((t) => io.observe(t));
 })();
