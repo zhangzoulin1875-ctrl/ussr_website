@@ -5,7 +5,6 @@ const { PROMPT } = require('./rpprompt');
 const safety = require('./rpsafety');
 
 const TOKEN = process.env.RP_BOT_TOKEN || '';
-const GUILD_ID = process.env.DISCORD_GUILD_ID || '1352920289172000808';
 const COOLDOWN_MS = 10000;                    // 每人 10 秒一則(與主 Bot 的冷卻分開計)
 const HIST_TURNS = 6, HIST_TTL = 15 * 60 * 1000, MAX_CHANNELS = 200;   // 短期記憶:頻道內最近 6 輪、15 分鐘,比主 Bot 短
 const MAX_IN = 700, MAX_OUT = 600;
@@ -43,7 +42,6 @@ async function addressedToMe(client, message) {
 
 async function onMessage(client, shared, message) {
   if (!message.guildId || message.author.bot || message.webhookId || message.system) return;
-  if (message.guildId !== GUILD_ID) return;                                            // 只在這個伺服器運作(被邀進別的伺服器也不理)
   if (!(await addressedToMe(client, message))) return;
   health.lastAt = Date.now();
   const text = message.content.replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '').replace(/\s+/g, ' ').trim().slice(0, MAX_IN);
