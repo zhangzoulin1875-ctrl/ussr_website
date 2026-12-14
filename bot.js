@@ -240,7 +240,7 @@ async function chatOnce(model, userText, ctx = {}) {
   return j;
 }
 async function chatOnceRaw(model, userText, ctx = {}) {
-  const j = await relay({ action: 'chat', model, text: userText, persona: ctx.persona || PERSONA, history: ctx.history, search: ctx.search, images: ctx.images }, ctx.images && ctx.images.length ? VISION_ATTEMPT_MS : ATTEMPT_MS);
+  const j = await relay({ action: 'chat', model, text: userText, persona: ctx.persona || PERSONA, history: ctx.history, search: ctx.search, images: ctx.images, maxTokens: ctx.maxTokens }, ctx.images && ctx.images.length ? VISION_ATTEMPT_MS : ATTEMPT_MS);
   if (!j.ok) {
     const e = new Error(j.message || 'gemini error'); e.status = j.message === 'empty_response' ? 'empty' : j.status;
     // 附圖卻被「不支援多模態」拒絕:記住這個模型不吃圖,並視為可輪替(換下一個能看圖的),不要讓整個回覆失敗

@@ -7,7 +7,9 @@ const safety = require('./rpsafety');
 const TOKEN = process.env.RP_BOT_TOKEN || '';
 const COOLDOWN_MS = 10000;                    // 每人 10 秒一則(與主 Bot 的冷卻分開計)
 const HIST_TURNS = 6, HIST_TTL = 15 * 60 * 1000, MAX_CHANNELS = 200;   // 短期記憶:頻道內最近 6 輪、15 分鐘,比主 Bot 短
-const MAX_IN = 700, MAX_OUT = 600;
+const MAX_IN = 700;
+const MAX_OUT = 260;                           // 回覆字數上限(提示詞要求約 60 到 120 字;這是程式層的安全網,超過就在句子邊界修剪)
+const MAX_TOKENS = 420;                        // 模型端生成上限。中文一字約 1 到 2 個 token;設太小模型會被硬切在半句,所以只當上限、不當目標
 
 const cooldowns = new Map();
 const chans = new Map();                       // channelId → { at, turns:[{role,text}] },獨立於主 Bot 的 aimemory,兩個角色的對話不互相汙染
@@ -23,12 +25,37 @@ function history(chId) {
   const t = c.turns.slice(); while (t.length && t[0].role !== 'user') t.shift(); return t;        // Gemini 要求以 user 開頭
 }
 
+// 模型偶爾會在中日文裡混進一個孤立的外語單字(實測出現過德文 aber)。保守處理:
+//   只在回覆以中日文為主時才處理;只移除「兩側都緊鄰中日文/標點、全小寫、3 字母以上」的單字;
+//   專名(首字母大寫如 Femme Soule、Pandemonium)、縮寫(AI、OK)與白名單一律放行。寧可漏掉也不誤殺正常內容。
+const KEEP_LATIN = new Set(['ok', 'okay', 'bye', 'yes', 'no', 'love', 'wow', 'oh', 'ah', 'discord', 'bar', 'pub', 'hello', 'hi', 'baby', 'darling']);
+function stripStrayLatin(t) {
+  const cjk = (t.match(/[\u3040-\u30ff\u3400-\u9fff]/g) || []).length, latin = (t.match(/[A-Za-z]/g) || []).length;
+  if (cjk < 8 || cjk < latin) return t;                         // 英文為主或中日文太少:不處理,免得毀掉正常的英文內容
+  const C = '[\\u3040-\\u30ff\\u3400-\\u9fff\\uff00-\\uffef。!?,、~…]';
+  const re = new RegExp(`(${C}) ?([a-z]{3,}) ?(?=${C}|$)`, 'g');
+  return t.replace(re, (m, pre, w) => (KEEP_LATIN.has(w) ? m : pre)).replace(/ {2,}/g, ' ');
+}
+
+// 超長時在「句子邊界」修剪,不要把話砍在半句。優先切在句尾標點(。!?~♡…)或換行之後;
+// 若找不到合適的切點,才硬切並補「……」。切完不足 40% 長度也退回硬切,避免一刀砍掉大半。
+function trimToSentence(t, max) {
+  if (t.length <= max) return t;
+  const head = t.slice(0, max);
+  let cut = -1;
+  for (const m of head.matchAll(/[。!?!?~♡♥…\n]+/g)) cut = m.index + m[0].length;
+  if (cut >= Math.floor(max * 0.4)) return head.slice(0, cut).trim();
+  return head.replace(/[,,、;;:\s]+$/, '').trim() + '……';
+}
+
 // 模型輸出的最後一道清洗:不讓它真的提及任何人、不超長、去掉可能洩漏的提示詞標題。
 function sanitize(text) {
   let t = String(text || '').replace(/@(everyone|here)/gi, '@\u200b$1').replace(/<@&\d+>/g, '').replace(/<@!?\d+>/g, '').replace(/\u0000/g, '').trim();
   t = t.replace(/^#+\s.*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   if (/(你要扮演遊戲|以下是你的設定|系統提示|system prompt)/i.test(t) && t.length > 200) return '欸~達令想看人家的底牌?那要先贏我一局才行喔。';
-  return t.slice(0, MAX_OUT) || '……欸?達令,再說一次好不好,人家剛剛有點醉了。';
+  t = stripStrayLatin(t);
+  t = trimToSentence(t, MAX_OUT);
+  return t || '……欸?達令,再說一次好不好,人家剛剛有點醉了。';
 }
 
 // 這則訊息是不是在找我:被 @ 到,或是回覆我發的訊息。
@@ -64,7 +91,7 @@ async function onMessage(client, shared, message) {
   const cfg = shared.getConfig(); const models = cfg.models;
   try {
     const hist = history(message.channelId);
-    const r = await shared.chat(models, text, Date.now, () => message.channel.sendTyping().catch(() => {}), { persona: PROMPT, history: hist, search: false });
+    const r = await shared.chat(models, text, Date.now, () => message.channel.sendTyping().catch(() => {}), { persona: PROMPT, history: hist, search: false, maxTokens: MAX_TOKENS });
     // 防線只有三道:① 使用者端的自傷偵測(上面,不呼叫模型)② 提示詞的禁止事項與安全規則 ③ 這裡的 sanitize(只擋提及與洩漏)。
     // 沒有「掃描模型輸出是否鼓勵自傷」這一道:Femme 的台詞本來就含「死」「上路」,用關鍵字掃會大量誤觸,假裝有這道防線反而誤導。
     const out = sanitize(r.text);
@@ -89,4 +116,4 @@ function start(shared) {
 }
 
 const rpHealth = () => ({ ...health });
-module.exports = { start, rpHealth, sanitize, _onMessage: onMessage, _history: history, _pushTurn: pushTurn };
+module.exports = { start, rpHealth, sanitize, stripStrayLatin, trimToSentence, MAX_OUT, MAX_TOKENS, _onMessage: onMessage, _history: history, _pushTurn: pushTurn };
