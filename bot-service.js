@@ -25,6 +25,7 @@ const server = http.createServer((req, res) => {
       bot_enabled: process.env.BOT_ENABLED !== '0',
       uptime_minutes: Math.round(process.uptime() / 60),
       bot,
+      rp: (() => { try { return require('./rpbot').rpHealth(); } catch { return null; } })(),
       keepalive: { enabled: k.enabled, ok: k.ok, fail: k.fail, last_ok_minutes_ago: ago(k.lastOk) },
     }));
   }
@@ -40,9 +41,10 @@ server.listen(PORT, () => console.log(`[service] HTTP 健康端口 ${PORT} 已�
   const db = require('./db');
   try { await db.init(); dbMode = db.mode; }
   catch (e) { console.error('[db] 初始化失敗,以檔案模式啟動:', String(e.message).replace(/:[^@:\s]*@/, ':***@')); }
-  const { startBot } = require('./bot');
+  const { startBot, shared } = require('./bot');
   startBot();
   botStarted = true;
+  try { require('./rpbot').start(shared); } catch (e) { console.error('[RP] 副 Bot 載入失敗(不影響主 Bot):', e.message); }
   require('./keepalive').start();
 })();
 

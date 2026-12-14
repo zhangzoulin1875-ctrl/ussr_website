@@ -1249,4 +1249,5 @@ function startBot() {
   watchdog.unref();
   loginWithRetry();
 }
-module.exports = { startBot, botHealth };
+// 供副 Bot(rpbot.js)共用同一套 AI:輪替、冷卻、額度記錄、模型清單、總開關都是同一份,不複製貼上。
+module.exports = { startBot, botHealth, shared: { chat, getConfig, AI_ENABLED, AI_READY } };
